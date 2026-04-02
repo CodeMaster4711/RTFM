@@ -52,9 +52,8 @@ pub fn render_layout(
     model: &str,
     menu_selected: Option<usize>,
 ) {
-    let menu_open = menu_selected.is_some() && input == "/";
     let filtered = filtered_commands(input);
-    let menu_open = menu_open || (!filtered.is_empty() && input.starts_with('/') && input.len() > 1);
+    let menu_open = !filtered.is_empty() && input.starts_with('/');
     let l = Layout::compute(menu_open);
 
     execute!(stdout, terminal::Clear(ClearType::All)).unwrap();
@@ -189,7 +188,7 @@ pub fn filtered_commands(input: &str) -> Vec<(&'static str, &'static str)> {
     }
     COMMANDS
         .iter()
-        .filter(|(cmd, _)| cmd.starts_with(input))
+        .filter(|(cmd, _)| input == "/" || cmd.starts_with(input))
         .map(|&(cmd, desc)| (cmd, desc))
         .collect()
 }
