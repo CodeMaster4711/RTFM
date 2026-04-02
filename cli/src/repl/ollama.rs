@@ -32,6 +32,7 @@ struct ChunkMessage {
 #[derive(Debug)]
 pub enum StreamEvent {
     Token(String),
+    SpinnerTick(usize),
     Done,
     Error(String),
 }
@@ -100,6 +101,17 @@ pub async fn stream_chat(
     }
 
     let _ = tx.send(StreamEvent::Done).await;
+}
+
+pub async fn spinner_task(tx: mpsc::Sender<StreamEvent>) {
+    let mut frame: usize = 0;
+    loop {
+        if tx.send(StreamEvent::SpinnerTick(frame)).await.is_err() {
+            return;
+        }
+        frame = frame.wrapping_add(1);
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    }
 }
 
 pub async fn list_models(client: &Client) -> Result<Vec<String>, String> {

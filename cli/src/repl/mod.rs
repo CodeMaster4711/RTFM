@@ -13,6 +13,7 @@ use futures_util::StreamExt;
 use reqwest::Client;
 use std::io;
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 
 pub struct Message {
     pub role: Role,
@@ -51,11 +52,14 @@ pub async fn run() {
     let mut ollama_history: Vec<ollama::OllamaMessage> = Vec::new();
     let mut input_buf = String::new();
     let mut state = AppState::Idle;
+    let mut spinner_frame: Option<usize> = None;
+    let mut menu_selected: Option<usize> = None;
 
     let (stream_tx, mut stream_rx) = mpsc::channel::<ollama::StreamEvent>(256);
     let mut term_events = EventStream::new();
+    let mut spinner_handle: Option<JoinHandle<()>> = None;
 
-    renderer::render_layout(&mut stdout, &messages, &input_buf, false, &model);
+    renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None);
 
     loop {
         tokio::select! {
@@ -69,21 +73,67 @@ pub async fn run() {
                     continue;
                 }
 
+                let filtered = renderer::filtered_commands(&input_buf);
+                let menu_open = input_buf.starts_with('/');
+
                 match (key.code, key.modifiers) {
                     (KeyCode::Char('c'), KeyModifiers::CONTROL) => break,
                     (KeyCode::Char('d'), KeyModifiers::CONTROL) => break,
+
+                    (KeyCode::Up, _) if menu_open && !filtered.is_empty() => {
+                        menu_selected = Some(match menu_selected {
+                            None => 0,
+                            Some(0) => filtered.len() - 1,
+                            Some(n) => n - 1,
+                        });
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, menu_selected);
+                    }
+
+                    (KeyCode::Down, _) if menu_open && !filtered.is_empty() => {
+                        menu_selected = Some(match menu_selected {
+                            None => 0,
+                            Some(n) => (n + 1) % filtered.len(),
+                        });
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, menu_selected);
+                    }
+
+                    (KeyCode::Tab, _) if menu_open && !filtered.is_empty() => {
+                        let idx = menu_selected.unwrap_or(0);
+                        input_buf = filtered[idx % filtered.len()].0.to_owned();
+                        menu_selected = None;
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None);
+                    }
+
+                    (KeyCode::Esc, _) if menu_open => {
+                        menu_selected = None;
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None);
+                    }
+
                     (KeyCode::Enter, _) => {
-                        let trimmed = input_buf.trim().to_owned();
+                        let cmd = if let Some(idx) = menu_selected {
+                            if menu_open && idx < filtered.len() {
+                                Some(filtered[idx].0.to_owned())
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+
+                        let trimmed = cmd.unwrap_or_else(|| input_buf.trim().to_owned());
+                        menu_selected = None;
+
                         if trimmed.is_empty() {
                             continue;
                         }
+
                         match trimmed.as_str() {
                             "/exit" | "/quit" => break,
                             "/clear" => {
                                 messages.clear();
                                 ollama_history.clear();
                                 input_buf.clear();
-                                renderer::render_layout(&mut stdout, &messages, &input_buf, false, &model);
+                                renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None);
                                 continue;
                             }
                             "/model" => {
@@ -92,7 +142,7 @@ pub async fn run() {
                                     content: format!("model: {model}"),
                                 });
                                 input_buf.clear();
-                                renderer::render_layout(&mut stdout, &messages, &input_buf, false, &model);
+                                renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None);
                                 continue;
                             }
                             _ => {}
@@ -112,36 +162,57 @@ pub async fn run() {
                         });
                         input_buf.clear();
                         state = AppState::Streaming;
+                        spinner_frame = Some(0);
 
-                        renderer::render_layout(&mut stdout, &messages, &input_buf, true, &model);
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, spinner_frame, &model, None);
 
                         let tx = stream_tx.clone();
                         let c = client.clone();
                         let m = model.clone();
                         let h = ollama_history.clone();
                         tokio::spawn(ollama::stream_chat(c, m, h, tx));
+
+                        let spinner_tx = stream_tx.clone();
+                        let handle = tokio::spawn(ollama::spinner_task(spinner_tx));
+                        spinner_handle = Some(handle);
                     }
+
                     (KeyCode::Backspace, _) => {
                         input_buf.pop();
-                        renderer::render_layout(&mut stdout, &messages, &input_buf, false, &model);
+                        if !input_buf.starts_with('/') {
+                            menu_selected = None;
+                        }
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, menu_selected);
                     }
+
                     (KeyCode::Char(c), _) => {
                         input_buf.push(c);
-                        renderer::render_layout(&mut stdout, &messages, &input_buf, false, &model);
+                        if !input_buf.starts_with('/') {
+                            menu_selected = None;
+                        }
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, menu_selected);
                     }
+
                     _ => {}
                 }
             }
 
             maybe_stream = stream_rx.recv(), if matches!(state, AppState::Streaming) => {
                 match maybe_stream {
+                    Some(ollama::StreamEvent::SpinnerTick(frame)) => {
+                        spinner_frame = Some(frame);
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, spinner_frame, &model, None);
+                    }
                     Some(ollama::StreamEvent::Token(token)) => {
                         if let Some(last) = messages.last_mut() {
                             last.content.push_str(&token);
                         }
-                        renderer::render_layout(&mut stdout, &messages, &input_buf, true, &model);
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, spinner_frame, &model, None);
                     }
                     Some(ollama::StreamEvent::Done) => {
+                        if let Some(handle) = spinner_handle.take() {
+                            handle.abort();
+                        }
                         if let Some(last) = messages.last() {
                             ollama_history.push(ollama::OllamaMessage {
                                 role: "assistant",
@@ -149,19 +220,28 @@ pub async fn run() {
                             });
                         }
                         state = AppState::Idle;
-                        renderer::render_layout(&mut stdout, &messages, &input_buf, false, &model);
+                        spinner_frame = None;
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None);
                     }
                     Some(ollama::StreamEvent::Error(e)) => {
+                        if let Some(handle) = spinner_handle.take() {
+                            handle.abort();
+                        }
                         if let Some(last) = messages.last_mut() {
                             last.content = format!("error: {e}");
                         }
                         state = AppState::Idle;
-                        renderer::render_layout(&mut stdout, &messages, &input_buf, false, &model);
+                        spinner_frame = None;
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None);
                     }
                     None => {}
                 }
             }
         }
+    }
+
+    if let Some(handle) = spinner_handle.take() {
+        handle.abort();
     }
 
     execute!(stdout, cursor::Show, terminal::LeaveAlternateScreen).unwrap();
