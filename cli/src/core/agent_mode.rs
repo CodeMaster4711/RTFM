@@ -1,0 +1,68 @@
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentMode {
+    Normal,
+    Plan,
+    AcceptAll,
+}
+
+impl AgentMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Normal => Self::Plan,
+            Self::Plan => Self::AcceptAll,
+            Self::AcceptAll => Self::Normal,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Plan => "plan",
+            Self::AcceptAll => "accept-all",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "tool", content = "args", rename_all = "snake_case")]
+pub enum ToolCall {
+    CreateFile { path: String, content: String },
+    WriteFile { path: String, content: String },
+    EditFile { path: String, search: String, replace: String },
+    ReadFile { path: String },
+    RunShell { command: String },
+}
+
+impl ToolCall {
+    pub fn description(&self) -> String {
+        match self {
+            Self::CreateFile { path, .. } => format!("create file: {path}"),
+            Self::WriteFile { path, .. } => format!("write file: {path}"),
+            Self::EditFile { path, search, .. } => {
+                format!("edit file: {path} (replace: {search:.40})")
+            }
+            Self::ReadFile { path } => format!("read file: {path}"),
+            Self::RunShell { command } => format!("run: {command}"),
+        }
+    }
+}
+
+pub fn parse_tool_calls(text: &str) -> Vec<ToolCall> {
+    let mut calls = Vec::new();
+    let mut search = text;
+    while let Some(start) = search.find("<tool>") {
+        let rest = &search[start + 6..];
+        if let Some(end) = rest.find("</tool>") {
+            let json = rest[..end].trim();
+            if let Ok(call) = serde_json::from_str::<ToolCall>(json) {
+                calls.push(call);
+            }
+            search = &rest[end + 7..];
+        } else {
+            break;
+        }
+    }
+    calls
+}

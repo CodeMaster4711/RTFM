@@ -1,9 +1,11 @@
+use crate::core::agent_mode::AgentMode;
 use crate::repl::header::{LOGO_HEIGHT, LOGO_LINES, TAGLINE, VERSION};
+use crate::repl::markdown::{self, StyledLine};
 use crate::repl::{Message, Role};
 use crossterm::{
     cursor,
     execute,
-    style::{self, Print, Stylize},
+    style::{self, ContentStyle, Print, PrintStyledContent, StyledContent, Stylize},
     terminal::{self, ClearType},
 };
 use std::io::{self, Write};
@@ -33,7 +35,7 @@ impl Layout {
         let (cols, rows) = terminal::size().unwrap_or((80, 24));
         let header_rows = LOGO_HEIGHT + 3;
         let menu_height = if menu_open { COMMANDS.len() as u16 + 1 } else { 0 };
-        let footer_rows = 2 + menu_height;
+        let footer_rows = 3 + menu_height;
         let chat_start = header_rows;
         let chat_end = rows.saturating_sub(footer_rows);
         Self { cols, rows, header_rows, footer_rows, chat_start, chat_end }
@@ -51,6 +53,7 @@ pub fn render_layout(
     spinner_frame: Option<usize>,
     model: &str,
     menu_selected: Option<usize>,
+    mode: AgentMode,
 ) {
     let filtered = filtered_commands(input);
     let menu_open = !filtered.is_empty() && input.starts_with('/');
@@ -60,7 +63,7 @@ pub fn render_layout(
 
     render_header(stdout, &l, model);
     render_messages(stdout, &l, messages, spinner_frame);
-    render_footer(stdout, &l, input, spinner_frame, menu_open, &filtered, menu_selected);
+    render_footer(stdout, &l, input, spinner_frame, menu_open, &filtered, menu_selected, mode);
 
     stdout.flush().unwrap();
 }
@@ -72,12 +75,7 @@ fn render_header(stdout: &mut io::Stdout, l: &Layout, model: &str) {
         execute!(stdout, cursor::MoveTo(2, i as u16), Print(line)).unwrap();
     }
 
-    execute!(
-        stdout,
-        cursor::MoveTo(2, LOGO_HEIGHT),
-        Print(TAGLINE),
-    )
-    .unwrap();
+    execute!(stdout, cursor::MoveTo(2, LOGO_HEIGHT), Print(TAGLINE)).unwrap();
 
     let version_str = format!("v{}  {}", VERSION, model);
     let tag_col = cols.saturating_sub(version_str.chars().count() + 2);
@@ -105,16 +103,35 @@ fn render_messages(
 ) {
     let cols = l.cols as usize;
     let chat_height = l.chat_height();
-    let lines = build_message_lines(messages, cols, chat_height, spinner_frame);
+    let lines = build_display_lines(messages, cols, chat_height, spinner_frame);
 
-    for (i, (text, is_user)) in lines.iter().enumerate() {
+    for (i, line) in lines.iter().enumerate() {
         let row = l.chat_start + i as u16;
         execute!(stdout, cursor::MoveTo(0, row)).unwrap();
-        if *is_user {
+        render_styled_line(stdout, line);
+    }
+}
+
+fn render_styled_line(stdout: &mut io::Stdout, line: &DisplayLine) {
+    match line {
+        DisplayLine::User(text) => {
             execute!(stdout, Print(style::style(text).bold())).unwrap();
-        } else {
-            execute!(stdout, Print(text)).unwrap();
         }
+        DisplayLine::Styled(styled) => {
+            let indent = " ".repeat(styled.indent + 2);
+            if !indent.is_empty() {
+                execute!(stdout, Print(&indent)).unwrap();
+            }
+            for seg in &styled.segments {
+                let sc: StyledContent<String> =
+                    StyledContent::new(seg.style.clone(), seg.text.clone());
+                execute!(stdout, PrintStyledContent(sc)).unwrap();
+            }
+        }
+        DisplayLine::Spinner(text) => {
+            execute!(stdout, Print(style::style(text).dark_grey())).unwrap();
+        }
+        DisplayLine::Empty => {}
     }
 }
 
@@ -126,10 +143,12 @@ fn render_footer(
     menu_open: bool,
     filtered: &[(&str, &str)],
     menu_selected: Option<usize>,
+    mode: AgentMode,
 ) {
     let cols = l.cols as usize;
     let divider_row = l.chat_end;
     let input_row = divider_row + 1;
+    let mode_row = divider_row + 2;
 
     let divider: String = std::iter::repeat(DIVIDER_CHAR).take(cols).collect();
     execute!(
@@ -148,7 +167,6 @@ fn render_footer(
         .unwrap();
     } else {
         execute!(stdout, cursor::MoveTo(2, input_row), Print(input)).unwrap();
-
         let cursor_col = 2 + input.chars().count() as u16;
         execute!(
             stdout,
@@ -158,8 +176,16 @@ fn render_footer(
         .unwrap();
     }
 
+    let mode_label = format!("  {} [shift+tab]", mode.label());
+    execute!(
+        stdout,
+        cursor::MoveTo(0, mode_row),
+        Print(style::style(&mode_label).dark_grey()),
+    )
+    .unwrap();
+
     if menu_open && !filtered.is_empty() {
-        let menu_start = input_row + 1;
+        let menu_start = mode_row + 1;
         let sep: String = std::iter::repeat(DIVIDER_CHAR).take(cols).collect();
         execute!(
             stdout,
@@ -193,13 +219,20 @@ pub fn filtered_commands(input: &str) -> Vec<(&'static str, &'static str)> {
         .collect()
 }
 
-fn build_message_lines(
+enum DisplayLine {
+    User(String),
+    Styled(StyledLine),
+    Spinner(String),
+    Empty,
+}
+
+fn build_display_lines(
     messages: &[Message],
     cols: usize,
     max_lines: usize,
     spinner_frame: Option<usize>,
-) -> Vec<(String, bool)> {
-    let mut lines: Vec<(String, bool)> = Vec::new();
+) -> Vec<DisplayLine> {
+    let mut lines: Vec<DisplayLine> = Vec::new();
     let content_width = cols.saturating_sub(4);
 
     for (idx, msg) in messages.iter().enumerate() {
@@ -209,40 +242,52 @@ fn build_message_lines(
         if !is_user && msg.content.is_empty() && is_last {
             if let Some(frame) = spinner_frame {
                 let spinner = SPINNER_FRAMES[frame % SPINNER_FRAMES.len()];
-                lines.push((format!("  {spinner}"), false));
-                lines.push((String::new(), false));
+                lines.push(DisplayLine::Spinner(format!("  {spinner}")));
+                lines.push(DisplayLine::Empty);
             }
             continue;
         }
 
-        let wrapped = wrap(&msg.content, content_width);
-        for (i, chunk) in wrapped.iter().enumerate() {
-            if is_user {
-                let pad = cols.saturating_sub(chunk.chars().count() + 4);
-                lines.push((format!("{}{}", " ".repeat(pad), chunk), true));
-            } else if !is_user && is_last && i == wrapped.len() - 1 {
-                if let Some(frame) = spinner_frame {
-                    let spinner = SPINNER_FRAMES[frame % SPINNER_FRAMES.len()];
-                    lines.push((format!("  {chunk} {spinner}"), false));
-                } else {
-                    lines.push((format!("  {chunk}"), false));
+        if is_user {
+            let user_width = content_width;
+            for word_line in msg.content.lines() {
+                let chunks = simple_wrap(word_line, user_width);
+                for chunk in chunks {
+                    let pad = cols.saturating_sub(chunk.chars().count() + 4);
+                    lines.push(DisplayLine::User(format!("{}{}", " ".repeat(pad), chunk)));
                 }
-            } else {
-                lines.push((format!("  {chunk}"), false));
+            }
+        } else {
+            let styled = markdown::parse(&msg.content);
+            let wrapped = markdown::wrap_styled(styled, content_width);
+            let total = wrapped.len();
+            for (i, mut sl) in wrapped.into_iter().enumerate() {
+                let is_last_line = is_last && i == total - 1;
+                if is_last_line {
+                    if let Some(frame) = spinner_frame {
+                        let spinner = SPINNER_FRAMES[frame % SPINNER_FRAMES.len()];
+                        sl.segments.push(crate::repl::markdown::Segment {
+                            text: format!(" {spinner}"),
+                            style: ContentStyle::default(),
+                        });
+                    }
+                }
+                lines.push(DisplayLine::Styled(sl));
             }
         }
-        lines.push((String::new(), false));
+
+        lines.push(DisplayLine::Empty);
     }
 
     if lines.len() > max_lines {
         let skip = lines.len() - max_lines;
-        lines[skip..].to_vec()
+        lines.into_iter().skip(skip).collect()
     } else {
         lines
     }
 }
 
-fn wrap(text: &str, width: usize) -> Vec<String> {
+fn simple_wrap(text: &str, width: usize) -> Vec<String> {
     if width == 0 {
         return vec![text.to_owned()];
     }
