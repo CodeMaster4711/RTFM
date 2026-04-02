@@ -77,12 +77,7 @@ impl Backend for OllamaBackend {
             .map(|t| OllamaMessage { role: role_str(t.role), content: t.content })
             .collect();
 
-        let body = ChatRequest {
-            model: &self.model,
-            messages,
-            stream: true,
-            stop: Some(vec!["\n\n"]),
-        };
+        let body = ChatRequest { model: &self.model, messages, stream: true, stop: None };
 
         let response = match self
             .client

@@ -103,6 +103,7 @@ pub async fn run(index: Option<Index>) {
     let mut messages: Vec<Message> = Vec::new();
     let system_prompt = index.as_ref().map(|idx| idx.system_prompt());
     let mut session = Session::new(system_prompt);
+    let index = index;
     let mut input_buf = String::new();
     let mut state = AppState::Idle;
     let mut spinner_frame: Option<usize> = None;
@@ -211,7 +212,18 @@ pub async fn run(index: Option<Index>) {
                             _ => {}
                         }
 
-                        session.push_user(trimmed.clone());
+                        let user_content = match index.as_ref() {
+                            Some(idx) => {
+                                let ctx = idx.context_block(&trimmed);
+                                if ctx.is_empty() {
+                                    trimmed.clone()
+                                } else {
+                                    format!("{ctx}\n{trimmed}")
+                                }
+                            }
+                            None => trimmed.clone(),
+                        };
+                        session.push_user(user_content);
                         messages.push(Message { role: Role::User, content: trimmed });
                         messages.push(Message { role: Role::Assistant, content: String::new() });
                         input_buf.clear();
