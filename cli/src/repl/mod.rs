@@ -10,7 +10,7 @@ use crate::core::executor::{ExecuteResult, execute};
 use crate::core::session::Session;
 use crate::core::types::{StreamEvent, Turn};
 use crate::indexer::Index;
-use crate::repl::renderer::{DiffLine, diff_for_create, diff_for_edit, render_consent, render_full};
+use crate::repl::renderer::{DiffLine, diff_for_create, diff_for_edit, render_consent, render_full, render_plan_draft};
 use crossterm::{
     cursor,
     event::{Event, EventStream, KeyCode, KeyEvent, KeyModifiers},
@@ -331,7 +331,12 @@ pub async fn run(index: Option<Index>) {
                         if let Some(last) = messages.last_mut() {
                             last.content.push_str(&token);
                         }
-                        renderer::render_layout(&mut stdout, &messages, &input_buf, spinner_frame, &model, None, mode, None, plan_state.as_ref());
+                        if matches!(plan_state, Some(PlanState::Drafting)) {
+                            let partial = messages.last().map(|m| m.content.as_str()).unwrap_or("");
+                            render_plan_draft(&mut stdout, partial);
+                        } else {
+                            renderer::render_layout(&mut stdout, &messages, &input_buf, spinner_frame, &model, None, mode, None, plan_state.as_ref());
+                        }
                     }
                     Some(StreamEvent::Done(usage)) => {
                         if let Some(handle) = stream_handle.take() {

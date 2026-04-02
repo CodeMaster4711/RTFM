@@ -43,7 +43,11 @@ impl PlanState {
 }
 
 pub fn plan_system_suffix() -> &'static str {
-    "Output a numbered plan only. Do not emit any <tool> tags. Wait for approval before acting."
+    "Before acting, produce a concrete implementation plan. Do NOT emit any <tool> tags yet.\n\
+    For each step write the real file path, the exact change, and why. Example:\n\
+    1. src/main.rs: replace `foo()` with `bar(x)` — foo has no error handling\n\
+    2. src/lib.rs: add `pub fn bar(x: u32) -> Result<..>` — extracted from main\n\
+    Be specific. No vague steps. Wait for approval before executing."
 }
 
 #[derive(Debug, Deserialize)]

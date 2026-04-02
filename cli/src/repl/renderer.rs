@@ -341,6 +341,45 @@ pub fn render_consent(stdout: &mut io::Stdout, description: &str, diff_lines: &[
     stdout.flush().unwrap();
 }
 
+pub fn render_plan_draft(stdout: &mut io::Stdout, partial_text: &str) {
+    let (cols, rows) = terminal::size().unwrap_or((80, 24));
+    let plan_lines: Vec<&str> = partial_text.lines().collect();
+    let visible = plan_lines.len().min(20) as u16;
+    let box_height = visible + 3;
+    let top = rows.saturating_sub(box_height + 2);
+    let width = cols.saturating_sub(4);
+    let divider: String = std::iter::repeat(DIVIDER_CHAR).take(width as usize).collect();
+
+    clear_line(stdout, top);
+    execute!(
+        stdout,
+        cursor::MoveTo(2, top),
+        Print(style::style(&divider).dark_grey()),
+    )
+    .unwrap();
+
+    clear_line(stdout, top + 1);
+    execute!(
+        stdout,
+        cursor::MoveTo(2, top + 1),
+        Print(style::style("drafting plan...").dark_grey()),
+    )
+    .unwrap();
+
+    for (i, line) in plan_lines.iter().take(20).enumerate() {
+        let row = top + 2 + i as u16;
+        clear_line(stdout, row);
+        execute!(
+            stdout,
+            cursor::MoveTo(2, row),
+            Print(style::style(*line).dark_grey()),
+        )
+        .unwrap();
+    }
+
+    stdout.flush().unwrap();
+}
+
 pub fn render_plan_approval(stdout: &mut io::Stdout, plan_text: &str) {
     let (cols, rows) = terminal::size().unwrap_or((80, 24));
     let plan_lines: Vec<&str> = plan_text.lines().collect();
