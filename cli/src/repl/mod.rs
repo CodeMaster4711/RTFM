@@ -1,20 +1,25 @@
 mod header;
 mod input;
+mod markdown;
 mod renderer;
 
 use crate::backend::ollama::{spinner_task, OllamaBackend};
 use crate::backend::Backend;
+use crate::core::agent_mode::{AgentMode, ToolCall, parse_tool_calls};
+use crate::core::executor::{ExecuteResult, execute};
 use crate::core::session::Session;
 use crate::core::types::StreamEvent;
 use crate::indexer::Index;
+use crate::repl::renderer::{DiffLine, diff_for_create, diff_for_edit, render_consent, render_full};
 use crossterm::{
     cursor,
-    event::{Event, EventStream, KeyCode, KeyModifiers},
+    event::{Event, EventStream, KeyCode, KeyEvent, KeyModifiers},
     execute,
     terminal::{self, ClearType},
 };
 use futures_util::StreamExt;
 use reqwest::Client;
+use std::env;
 use std::io;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -39,7 +44,7 @@ enum AppState {
 fn build_system_prompt(index: &Index) -> String {
     let tree = index.file_tree();
     let mut prompt = format!(
-        "You are RTFM, a coding assistant. The user is working in: {}\n\nProject files:\n",
+        "You are RTFM, a coding assistant. Working directory: {}\n\nProject files:\n",
         index.root.display()
     );
     for path in &tree {
@@ -53,11 +58,48 @@ fn build_system_prompt(index: &Index) -> String {
             continue;
         }
         let rel = entry.path.strip_prefix(&index.root).unwrap_or(&entry.path);
-        prompt.push_str(&format!("  {}:", rel.display()));
+        prompt.push_str(&format!("  {}: ", rel.display()));
         prompt.push_str(&entry.signatures.join(", "));
         prompt.push('\n');
     }
+    prompt.push_str(
+        "\nYou can perform file operations using tool calls. Wrap each call in <tool>...</tool> tags with JSON:\n\
+        <tool>{\"tool\": \"create_file\", \"args\": {\"path\": \"...\", \"content\": \"...\"}}</tool>\n\
+        <tool>{\"tool\": \"write_file\", \"args\": {\"path\": \"...\", \"content\": \"...\"}}</tool>\n\
+        <tool>{\"tool\": \"edit_file\", \"args\": {\"path\": \"...\", \"search\": \"...\", \"replace\": \"...\"}}</tool>\n\
+        <tool>{\"tool\": \"read_file\", \"args\": {\"path\": \"...\"}}</tool>\n\
+        <tool>{\"tool\": \"run_shell\", \"args\": {\"command\": \"...\"}}</tool>\n\
+        Always explain what you are doing before the tool call."
+    );
     prompt
+}
+
+fn diff_lines_for_call(call: &ToolCall) -> Vec<DiffLine> {
+    match call {
+        ToolCall::CreateFile { content, .. } => diff_for_create(content),
+        ToolCall::WriteFile { content, .. } => diff_for_create(content),
+        ToolCall::EditFile { search, replace, .. } => diff_for_edit(search, replace),
+        _ => vec![],
+    }
+}
+
+fn consent_in_screen(stdout: &mut io::Stdout, call: &ToolCall) -> bool {
+    let desc = call.description();
+    let diff = diff_lines_for_call(call);
+    render_consent(stdout, &desc, &diff);
+
+    loop {
+        match crossterm::event::read() {
+            Ok(Event::Key(k)) => match k.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => return true,
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc | KeyCode::Enter => {
+                    return false
+                }
+                _ => {}
+            },
+            _ => return false,
+        }
+    }
 }
 
 pub async fn run(index: Option<Index>) {
@@ -85,12 +127,16 @@ pub async fn run(index: Option<Index>) {
     let mut state = AppState::Idle;
     let mut spinner_frame: Option<usize> = None;
     let mut menu_selected: Option<usize> = None;
+    let mut mode = AgentMode::Normal;
+
+    let root = env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
 
     let (stream_tx, mut stream_rx) = mpsc::channel::<StreamEvent>(256);
     let mut term_events = EventStream::new();
     let mut spinner_handle: Option<JoinHandle<()>> = None;
 
-    renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None);
+    render_full(&mut stdout);
+    renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None, mode);
 
     loop {
         tokio::select! {
@@ -101,6 +147,12 @@ pub async fn run(index: Option<Index>) {
                     if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL {
                         break;
                     }
+                    continue;
+                }
+
+                if is_shift_tab(&key) {
+                    mode = mode.next();
+                    renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, menu_selected, mode);
                     continue;
                 }
 
@@ -117,7 +169,7 @@ pub async fn run(index: Option<Index>) {
                             Some(0) => filtered.len() - 1,
                             Some(n) => n - 1,
                         });
-                        renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, menu_selected);
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, menu_selected, mode);
                     }
 
                     (KeyCode::Down, _) if menu_open && !filtered.is_empty() => {
@@ -125,19 +177,19 @@ pub async fn run(index: Option<Index>) {
                             None => 0,
                             Some(n) => (n + 1) % filtered.len(),
                         });
-                        renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, menu_selected);
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, menu_selected, mode);
                     }
 
                     (KeyCode::Tab, _) if menu_open && !filtered.is_empty() => {
                         let idx = menu_selected.unwrap_or(0);
                         input_buf = filtered[idx % filtered.len()].0.to_owned();
                         menu_selected = None;
-                        renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None);
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None, mode);
                     }
 
                     (KeyCode::Esc, _) if menu_open => {
                         menu_selected = None;
-                        renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None);
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None, mode);
                     }
 
                     (KeyCode::Enter, _) => {
@@ -164,7 +216,7 @@ pub async fn run(index: Option<Index>) {
                                 messages.clear();
                                 session.clear();
                                 input_buf.clear();
-                                renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None);
+                                renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None, mode);
                                 continue;
                             }
                             "/model" => {
@@ -173,7 +225,7 @@ pub async fn run(index: Option<Index>) {
                                     content: format!("model: {model}"),
                                 });
                                 input_buf.clear();
-                                renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None);
+                                renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None, mode);
                                 continue;
                             }
                             _ => {}
@@ -186,7 +238,7 @@ pub async fn run(index: Option<Index>) {
                         state = AppState::Streaming;
                         spinner_frame = Some(0);
 
-                        renderer::render_layout(&mut stdout, &messages, &input_buf, spinner_frame, &model, None);
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, spinner_frame, &model, None, mode);
 
                         let tx = stream_tx.clone();
                         let turns = session.turns_for_request();
@@ -202,7 +254,7 @@ pub async fn run(index: Option<Index>) {
                         if !input_buf.starts_with('/') {
                             menu_selected = None;
                         }
-                        renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, menu_selected);
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, menu_selected, mode);
                     }
 
                     (KeyCode::Char(c), _) => {
@@ -210,7 +262,7 @@ pub async fn run(index: Option<Index>) {
                         if !input_buf.starts_with('/') {
                             menu_selected = None;
                         }
-                        renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, menu_selected);
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, menu_selected, mode);
                     }
 
                     _ => {}
@@ -221,24 +273,52 @@ pub async fn run(index: Option<Index>) {
                 match maybe_stream {
                     Some(StreamEvent::SpinnerTick(frame)) => {
                         spinner_frame = Some(frame);
-                        renderer::render_layout(&mut stdout, &messages, &input_buf, spinner_frame, &model, None);
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, spinner_frame, &model, None, mode);
                     }
                     Some(StreamEvent::Token(token)) => {
                         if let Some(last) = messages.last_mut() {
                             last.content.push_str(&token);
                         }
-                        renderer::render_layout(&mut stdout, &messages, &input_buf, spinner_frame, &model, None);
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, spinner_frame, &model, None, mode);
                     }
                     Some(StreamEvent::Done) => {
                         if let Some(handle) = spinner_handle.take() {
                             handle.abort();
                         }
-                        if let Some(last) = messages.last() {
-                            session.push_assistant(last.content.clone());
-                        }
+
+                        let response = messages.last().map(|m| m.content.clone()).unwrap_or_default();
+                        session.push_assistant(response.clone());
+
                         state = AppState::Idle;
                         spinner_frame = None;
-                        renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None);
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None, mode);
+
+                        if mode != AgentMode::Plan {
+                            let tool_calls = parse_tool_calls(&response);
+                            for call in tool_calls {
+                                let approved = match mode {
+                                    AgentMode::AcceptAll => true,
+                                    _ => consent_in_screen(&mut stdout, &call),
+                                };
+
+                                render_full(&mut stdout);
+                                renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None, mode);
+
+                                if approved {
+                                    let result = execute(&call, &root);
+                                    let feedback = match result {
+                                        ExecuteResult::Ok(msg) => msg,
+                                        ExecuteResult::Err(msg) => format!("error: {msg}"),
+                                    };
+                                    messages.push(Message {
+                                        role: Role::Assistant,
+                                        content: feedback.clone(),
+                                    });
+                                    session.push_assistant(feedback);
+                                    renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None, mode);
+                                }
+                            }
+                        }
                     }
                     Some(StreamEvent::Error(e)) => {
                         if let Some(handle) = spinner_handle.take() {
@@ -249,7 +329,7 @@ pub async fn run(index: Option<Index>) {
                         }
                         state = AppState::Idle;
                         spinner_frame = None;
-                        renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None);
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None, mode);
                     }
                     None => {}
                 }
@@ -263,6 +343,11 @@ pub async fn run(index: Option<Index>) {
 
     execute!(stdout, cursor::Show, terminal::LeaveAlternateScreen).unwrap();
     terminal::disable_raw_mode().unwrap();
+}
+
+fn is_shift_tab(key: &KeyEvent) -> bool {
+    key.code == KeyCode::BackTab
+        || (key.code == KeyCode::Tab && key.modifiers.contains(KeyModifiers::SHIFT))
 }
 
 async fn resolve_model(client: &Client) -> String {
