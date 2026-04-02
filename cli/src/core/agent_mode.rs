@@ -31,6 +31,7 @@ pub enum ToolCall {
     CreateFile { path: String, content: String },
     WriteFile { path: String, content: String },
     EditFile { path: String, search: String, replace: String },
+    ApplyDiff { path: String, diff: String },
     ReadFile { path: String },
     RunShell { command: String },
 }
@@ -43,6 +44,7 @@ impl ToolCall {
             Self::EditFile { path, search, .. } => {
                 format!("edit file: {path} (replace: {search:.40})")
             }
+            Self::ApplyDiff { path, .. } => format!("apply diff: {path}"),
             Self::ReadFile { path } => format!("read file: {path}"),
             Self::RunShell { command } => format!("run: {command}"),
         }

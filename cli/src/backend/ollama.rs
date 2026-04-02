@@ -12,6 +12,8 @@ struct ChatRequest<'a> {
     model: &'a str,
     messages: Vec<OllamaMessage>,
     stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stop: Option<Vec<&'static str>>,
 }
 
 #[derive(Serialize)]
@@ -75,7 +77,12 @@ impl Backend for OllamaBackend {
             .map(|t| OllamaMessage { role: role_str(t.role), content: t.content })
             .collect();
 
-        let body = ChatRequest { model: &self.model, messages, stream: true };
+        let body = ChatRequest {
+            model: &self.model,
+            messages,
+            stream: true,
+            stop: Some(vec!["\n\n"]),
+        };
 
         let response = match self
             .client

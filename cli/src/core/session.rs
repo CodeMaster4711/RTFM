@@ -50,6 +50,10 @@ impl Session {
         }
     }
 
+    pub fn prompt_token_estimate(&self) -> u64 {
+        self.turns.iter().map(|t| (t.content.len() / 4) as u64).sum()
+    }
+
     pub fn last_assistant_content(&self) -> Option<&str> {
         self.turns
             .iter()

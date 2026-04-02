@@ -2,6 +2,7 @@ pub mod crawler;
 pub mod extractor;
 
 use extractor::{Lang, extract_signatures};
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -44,6 +45,48 @@ impl Index {
                     .into_owned()
             })
             .collect()
+    }
+
+    pub fn system_prompt(&self) -> String {
+        let mut prompt = format!(
+            "You are RTFM, a coding assistant. Working directory: {}\n\n",
+            self.root.display()
+        );
+        prompt.push_str("files:\n");
+        prompt.push_str(&self.compact_tree());
+        prompt.push('\n');
+        prompt.push_str(
+            "tools: create_file(path,content) write_file(path,content) \
+            edit_file(path,search,replace) apply_diff(path,diff) read_file(path) run_shell(command)\n\
+            Wrap each call: <tool>{\"tool\":\"name\",\"args\":{...}}</tool>\n\
+            Output: JSON-Only. No Prose.",
+        );
+        prompt
+    }
+
+    fn compact_tree(&self) -> String {
+        let mut by_dir: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for entry in &self.files {
+            let rel = entry.path.strip_prefix(&self.root).unwrap_or(&entry.path);
+            let dir = rel
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let stem = rel
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| rel.to_string_lossy().into_owned());
+            by_dir.entry(dir).or_default().push(stem);
+        }
+        let mut out = String::new();
+        for (dir, stems) in &by_dir {
+            if dir.is_empty() {
+                out.push_str(&format!("  {}\n", stems.join(", ")));
+            } else {
+                out.push_str(&format!("  {dir}/: {}\n", stems.join(", ")));
+            }
+        }
+        out
     }
 }
 

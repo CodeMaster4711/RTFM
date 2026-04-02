@@ -41,44 +41,24 @@ enum AppState {
     Streaming,
 }
 
-fn build_system_prompt(index: &Index) -> String {
-    let tree = index.file_tree();
-    let mut prompt = format!(
-        "You are RTFM, a coding assistant. Working directory: {}\n\nProject files:\n",
-        index.root.display()
-    );
-    for path in &tree {
-        prompt.push_str("  ");
-        prompt.push_str(path);
-        prompt.push('\n');
-    }
-    prompt.push_str("\nSignatures by file:\n");
-    for entry in &index.files {
-        if entry.signatures.is_empty() {
-            continue;
-        }
-        let rel = entry.path.strip_prefix(&index.root).unwrap_or(&entry.path);
-        prompt.push_str(&format!("  {}: ", rel.display()));
-        prompt.push_str(&entry.signatures.join(", "));
-        prompt.push('\n');
-    }
-    prompt.push_str(
-        "\nYou can perform file operations using tool calls. Wrap each call in <tool>...</tool> tags with JSON:\n\
-        <tool>{\"tool\": \"create_file\", \"args\": {\"path\": \"...\", \"content\": \"...\"}}</tool>\n\
-        <tool>{\"tool\": \"write_file\", \"args\": {\"path\": \"...\", \"content\": \"...\"}}</tool>\n\
-        <tool>{\"tool\": \"edit_file\", \"args\": {\"path\": \"...\", \"search\": \"...\", \"replace\": \"...\"}}</tool>\n\
-        <tool>{\"tool\": \"read_file\", \"args\": {\"path\": \"...\"}}</tool>\n\
-        <tool>{\"tool\": \"run_shell\", \"args\": {\"command\": \"...\"}}</tool>\n\
-        Always explain what you are doing before the tool call."
-    );
-    prompt
-}
 
 fn diff_lines_for_call(call: &ToolCall) -> Vec<DiffLine> {
     match call {
         ToolCall::CreateFile { content, .. } => diff_for_create(content),
         ToolCall::WriteFile { content, .. } => diff_for_create(content),
         ToolCall::EditFile { search, replace, .. } => diff_for_edit(search, replace),
+        ToolCall::ApplyDiff { diff, .. } => diff
+            .lines()
+            .map(|l| {
+                if l.starts_with('+') {
+                    DiffLine::Add(l.to_owned())
+                } else if l.starts_with('-') {
+                    DiffLine::Remove(l.to_owned())
+                } else {
+                    DiffLine::Context(l.to_owned())
+                }
+            })
+            .collect(),
         _ => vec![],
     }
 }
@@ -121,7 +101,7 @@ pub async fn run(index: Option<Index>) {
     let backend = Arc::new(OllamaBackend::new(client, model.clone()));
 
     let mut messages: Vec<Message> = Vec::new();
-    let system_prompt = index.as_ref().map(build_system_prompt);
+    let system_prompt = index.as_ref().map(|idx| idx.system_prompt());
     let mut session = Session::new(system_prompt);
     let mut input_buf = String::new();
     let mut state = AppState::Idle;

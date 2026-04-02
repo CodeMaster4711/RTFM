@@ -227,20 +227,24 @@ fn render_footer(
         let last = &sess.last_usage;
         let total = &sess.total_usage;
         if last.total() > 0 || total.total() > 0 {
+            let estimate = sess.prompt_token_estimate();
             let token_str = format!(
-                "last {}t (+{}p /{}c)  total {}t",
+                "last {}t (+{}p /{}c)  total {}t  ctx ~{}",
                 last.total(),
                 last.prompt_tokens,
                 last.completion_tokens,
                 total.total(),
+                estimate,
             );
             let right_col = cols.saturating_sub(token_str.chars().count() + 2);
-            execute!(
-                stdout,
-                cursor::MoveTo(right_col as u16, mode_row),
-                Print(style::style(&token_str).dark_grey()),
-            )
-            .unwrap();
+            execute!(stdout, cursor::MoveTo(right_col as u16, mode_row)).unwrap();
+            if estimate > 10_000 {
+                execute!(stdout, Print(style::style(&token_str).with(Color::Red))).unwrap();
+            } else if estimate > 6_000 {
+                execute!(stdout, Print(style::style(&token_str).with(Color::Yellow))).unwrap();
+            } else {
+                execute!(stdout, Print(style::style(&token_str).dark_grey())).unwrap();
+            }
         }
     }
 
