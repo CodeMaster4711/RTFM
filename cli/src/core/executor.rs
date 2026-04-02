@@ -43,6 +43,24 @@ pub fn execute(call: &ToolCall, root: &Path) -> ExecuteResult {
                 Err(e) => ExecuteResult::Err(format!("write failed: {e}")),
             }
         }
+        ToolCall::ApplyDiff { path, diff } => {
+            let target = root.join(path);
+            let original = match fs::read_to_string(&target) {
+                Ok(s) => s,
+                Err(e) => return ExecuteResult::Err(format!("read failed: {e}")),
+            };
+            let patch = match diffy::Patch::from_str(diff) {
+                Ok(p) => p,
+                Err(e) => return ExecuteResult::Err(format!("invalid diff: {e}")),
+            };
+            match diffy::apply(&original, &patch) {
+                Ok(patched) => match fs::write(&target, patched) {
+                    Ok(_) => ExecuteResult::Ok(format!("patched {path}")),
+                    Err(e) => ExecuteResult::Err(format!("write failed: {e}")),
+                },
+                Err(e) => ExecuteResult::Err(format!("apply failed: {e}")),
+            }
+        }
         ToolCall::ReadFile { path } => {
             let target = root.join(path);
             match fs::read_to_string(&target) {

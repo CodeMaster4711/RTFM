@@ -1,4 +1,5 @@
-use crate::core::agent_mode::AgentMode;
+use crate::core::agent_mode::{AgentMode, PlanState};
+use crate::core::session::Session;
 use crate::repl::header::{LOGO_HEIGHT, LOGO_LINES, TAGLINE, VERSION};
 use crate::repl::markdown::{self, Segment, StyledLine};
 use crate::repl::{Message, Role};
@@ -54,6 +55,8 @@ pub fn render_layout(
     model: &str,
     menu_selected: Option<usize>,
     mode: AgentMode,
+    session: Option<&Session>,
+    plan_state: Option<&PlanState>,
 ) {
     let filtered = filtered_commands(input);
     let menu_open = !filtered.is_empty() && input.starts_with('/');
@@ -61,7 +64,11 @@ pub fn render_layout(
 
     render_header(stdout, &l, model);
     render_messages(stdout, &l, messages, spinner_frame);
-    render_footer(stdout, &l, input, spinner_frame, menu_open, &filtered, menu_selected, mode);
+    render_footer(stdout, &l, input, spinner_frame, menu_open, &filtered, menu_selected, mode, session, plan_state);
+
+    if let Some(PlanState::AwaitingApproval(text)) = plan_state {
+        render_plan_approval(stdout, text);
+    }
 
     stdout.flush().unwrap();
 }
@@ -171,6 +178,8 @@ fn render_footer(
     filtered: &[(&str, &str)],
     menu_selected: Option<usize>,
     mode: AgentMode,
+    session: Option<&Session>,
+    plan_state: Option<&PlanState>,
 ) {
     let cols = l.cols as usize;
     let divider_row = l.chat_end;
@@ -206,7 +215,10 @@ fn render_footer(
     }
 
     clear_line(stdout, mode_row);
-    let mode_label = format!("  {} [shift+tab]", mode.label());
+    let label_text = plan_state
+        .map(|ps| ps.mode_label())
+        .unwrap_or_else(|| mode.label());
+    let mode_label = format!("  {label_text} [shift+tab]");
     execute!(stdout, cursor::MoveTo(0, mode_row)).unwrap();
     match mode {
         AgentMode::Normal => {
@@ -217,6 +229,31 @@ fn render_footer(
         }
         AgentMode::AcceptAll => {
             execute!(stdout, Print(style::style(&mode_label).with(Color::Red))).unwrap();
+        }
+    }
+
+    if let Some(sess) = session {
+        let last = &sess.last_usage;
+        let total = &sess.total_usage;
+        if last.total() > 0 || total.total() > 0 {
+            let estimate = sess.prompt_token_estimate();
+            let token_str = format!(
+                "last {}t (+{}p /{}c)  total {}t  ctx ~{}",
+                last.total(),
+                last.prompt_tokens,
+                last.completion_tokens,
+                total.total(),
+                estimate,
+            );
+            let right_col = cols.saturating_sub(token_str.chars().count() + 2);
+            execute!(stdout, cursor::MoveTo(right_col as u16, mode_row)).unwrap();
+            if estimate > 10_000 {
+                execute!(stdout, Print(style::style(&token_str).with(Color::Red))).unwrap();
+            } else if estimate > 6_000 {
+                execute!(stdout, Print(style::style(&token_str).with(Color::Yellow))).unwrap();
+            } else {
+                execute!(stdout, Print(style::style(&token_str).dark_grey())).unwrap();
+            }
         }
     }
 
@@ -298,6 +335,105 @@ pub fn render_consent(stdout: &mut io::Stdout, description: &str, diff_lines: &[
         stdout,
         cursor::MoveTo(2, prompt_row),
         Print(style::style("apply? [y/N] ").dark_grey()),
+    )
+    .unwrap();
+
+    stdout.flush().unwrap();
+}
+
+pub fn render_plan_draft(stdout: &mut io::Stdout, partial_text: &str) {
+    let (cols, rows) = terminal::size().unwrap_or((80, 24));
+    let plan_lines: Vec<&str> = partial_text.lines().collect();
+    let visible = plan_lines.len().min(20) as u16;
+    let box_height = visible + 3;
+    let top = rows.saturating_sub(box_height + 2);
+    let width = cols.saturating_sub(4);
+    let divider: String = std::iter::repeat(DIVIDER_CHAR).take(width as usize).collect();
+
+    clear_line(stdout, top);
+    execute!(
+        stdout,
+        cursor::MoveTo(2, top),
+        Print(style::style(&divider).dark_grey()),
+    )
+    .unwrap();
+
+    clear_line(stdout, top + 1);
+    execute!(
+        stdout,
+        cursor::MoveTo(2, top + 1),
+        Print(style::style("drafting plan...").dark_grey()),
+    )
+    .unwrap();
+
+    for (i, line) in plan_lines.iter().take(20).enumerate() {
+        let row = top + 2 + i as u16;
+        clear_line(stdout, row);
+        execute!(
+            stdout,
+            cursor::MoveTo(2, row),
+            Print(style::style(*line).dark_grey()),
+        )
+        .unwrap();
+    }
+
+    stdout.flush().unwrap();
+}
+
+pub fn render_plan_approval(stdout: &mut io::Stdout, plan_text: &str) {
+    let (cols, rows) = terminal::size().unwrap_or((80, 24));
+    let plan_lines: Vec<&str> = plan_text.lines().collect();
+    let visible = plan_lines.len().min(20) as u16;
+    let box_height = visible + 4;
+    let top = rows.saturating_sub(box_height + 2);
+    let width = cols.saturating_sub(4);
+    let divider: String = std::iter::repeat(DIVIDER_CHAR).take(width as usize).collect();
+
+    clear_line(stdout, top);
+    execute!(
+        stdout,
+        cursor::MoveTo(2, top),
+        Print(style::style(&divider).dark_grey()),
+    )
+    .unwrap();
+
+    clear_line(stdout, top + 1);
+    execute!(
+        stdout,
+        cursor::MoveTo(2, top + 1),
+        Print(style::style("plan review").bold()),
+    )
+    .unwrap();
+
+    for (i, line) in plan_lines.iter().take(20).enumerate() {
+        let row = top + 2 + i as u16;
+        clear_line(stdout, row);
+        execute!(stdout, cursor::MoveTo(2, row)).unwrap();
+        let truncated = if line.len() > width as usize {
+            &line[..width as usize]
+        } else {
+            line
+        };
+        if let Some(rest) = truncated.strip_prefix(|c: char| c.is_ascii_digit())
+            .and_then(|s| s.strip_prefix('.'))
+        {
+            let num = &truncated[..truncated.len() - rest.len()];
+            execute!(
+                stdout,
+                Print(style::style(num).with(Color::Blue).bold()),
+                Print(style::style(rest).reset()),
+            ).unwrap();
+        } else {
+            execute!(stdout, Print(style::style(truncated).reset())).unwrap();
+        }
+    }
+
+    let prompt_row = top + 2 + visible;
+    clear_line(stdout, prompt_row);
+    execute!(
+        stdout,
+        cursor::MoveTo(2, prompt_row),
+        Print(style::style("[y] execute  [a] auto-approve  [e] edit  [n] discard").with(Color::Blue)),
     )
     .unwrap();
 

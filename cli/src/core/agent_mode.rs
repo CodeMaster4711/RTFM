@@ -25,12 +25,38 @@ impl AgentMode {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlanState {
+    Drafting,
+    AwaitingApproval(String),
+    Executing,
+}
+
+impl PlanState {
+    pub fn mode_label(&self) -> &'static str {
+        match self {
+            Self::Drafting => "~ plan [drafting]",
+            Self::AwaitingApproval(_) => "~ plan [review]",
+            Self::Executing => "~ plan [executing]",
+        }
+    }
+}
+
+pub fn plan_system_suffix() -> &'static str {
+    "Before acting, produce a concrete implementation plan. Do NOT emit any <tool> tags yet.\n\
+    For each step write the real file path, the exact change, and why. Example:\n\
+    1. src/main.rs: replace `foo()` with `bar(x)` — foo has no error handling\n\
+    2. src/lib.rs: add `pub fn bar(x: u32) -> Result<..>` — extracted from main\n\
+    Be specific. No vague steps. Wait for approval before executing."
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "tool", content = "args", rename_all = "snake_case")]
 pub enum ToolCall {
     CreateFile { path: String, content: String },
     WriteFile { path: String, content: String },
     EditFile { path: String, search: String, replace: String },
+    ApplyDiff { path: String, diff: String },
     ReadFile { path: String },
     RunShell { command: String },
 }
@@ -43,6 +69,7 @@ impl ToolCall {
             Self::EditFile { path, search, .. } => {
                 format!("edit file: {path} (replace: {search:.40})")
             }
+            Self::ApplyDiff { path, .. } => format!("apply diff: {path}"),
             Self::ReadFile { path } => format!("read file: {path}"),
             Self::RunShell { command } => format!("run: {command}"),
         }
