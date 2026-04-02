@@ -7,26 +7,26 @@ use crossterm::{
 use std::io::{self, Write};
 use std::time::Duration;
 
-const LOGO: &str = r"
-  ██████╗ ████████╗███████╗███╗   ███╗
-  ██╔══██╗╚══██╔══╝██╔════╝████╗ ████║
-  ██████╔╝   ██║   █████╗  ██╔████╔██║
-  ██╔══██╗   ██║   ██╔══╝  ██║╚██╔╝██║
-  ██║  ██║   ██║   ██║     ██║ ╚═╝ ██║
-  ╚═╝  ╚═╝   ╚═╝   ╚═╝     ╚═╝     ╚═╝
-";
+pub const LOGO_LINES: &[&str] = &[
+    r" ██████╗ ████████╗███████╗███╗   ███╗",
+    r" ██╔══██╗╚══██╔══╝██╔════╝████╗ ████║",
+    r" ██████╔╝   ██║   █████╗  ██╔████╔██║",
+    r" ██╔══██╗   ██║   ██╔══╝  ██║╚██╔╝██║",
+    r" ██║  ██║   ██║   ██║     ██║ ╚═╝ ██║",
+    r" ╚═╝  ╚═╝   ╚═╝   ╚═╝     ╚═╝     ╚═╝",
+];
 
-const TAGLINE: &str = "Read The Fucking Manual";
+pub const TAGLINE: &str = "Read The Fucking Manual";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const LOGO_HEIGHT: u16 = 6;
 
-pub async fn render(stdout: &mut io::Stdout) {
+pub async fn render_splash(stdout: &mut io::Stdout) {
     let (cols, rows) = terminal::size().unwrap_or((80, 24));
-    let logo_lines: Vec<&str> = LOGO.lines().collect();
-    let logo_height = logo_lines.len() as u16;
-    let start_row = rows / 2 - logo_height / 2 - 2;
+    let start_row = rows / 2 - LOGO_HEIGHT / 2 - 1;
 
     execute!(stdout, terminal::Clear(ClearType::All)).unwrap();
 
-    for (i, line) in logo_lines.iter().enumerate() {
+    for (i, line) in LOGO_LINES.iter().enumerate() {
         let padded = pad_center(line, cols as usize);
         execute!(
             stdout,
@@ -38,10 +38,10 @@ pub async fn render(stdout: &mut io::Stdout) {
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
 
-    let tag_row = start_row + logo_height + 1;
+    let tag_row = start_row + LOGO_HEIGHT + 1;
     type_out(stdout, TAGLINE, cols, tag_row).await;
 
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
 }
 
 async fn type_out(stdout: &mut io::Stdout, text: &str, cols: u16, row: u16) {

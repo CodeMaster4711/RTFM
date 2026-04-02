@@ -42,7 +42,7 @@ pub async fn run() {
     )
     .unwrap();
 
-    header::render(&mut stdout).await;
+    header::render_splash(&mut stdout).await;
 
     let client = Client::new();
     let model = resolve_model(&client).await;
@@ -55,7 +55,7 @@ pub async fn run() {
     let (stream_tx, mut stream_rx) = mpsc::channel::<ollama::StreamEvent>(256);
     let mut term_events = EventStream::new();
 
-    renderer::render_layout(&mut stdout, &messages, &input_buf, false);
+    renderer::render_layout(&mut stdout, &messages, &input_buf, false, &model);
 
     loop {
         tokio::select! {
@@ -77,8 +77,25 @@ pub async fn run() {
                         if trimmed.is_empty() {
                             continue;
                         }
-                        if trimmed == "/exit" || trimmed == "/quit" {
-                            break;
+                        match trimmed.as_str() {
+                            "/exit" | "/quit" => break,
+                            "/clear" => {
+                                messages.clear();
+                                ollama_history.clear();
+                                input_buf.clear();
+                                renderer::render_layout(&mut stdout, &messages, &input_buf, false, &model);
+                                continue;
+                            }
+                            "/model" => {
+                                messages.push(Message {
+                                    role: Role::Assistant,
+                                    content: format!("model: {model}"),
+                                });
+                                input_buf.clear();
+                                renderer::render_layout(&mut stdout, &messages, &input_buf, false, &model);
+                                continue;
+                            }
+                            _ => {}
                         }
 
                         ollama_history.push(ollama::OllamaMessage {
@@ -96,7 +113,7 @@ pub async fn run() {
                         input_buf.clear();
                         state = AppState::Streaming;
 
-                        renderer::render_layout(&mut stdout, &messages, &input_buf, true);
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, true, &model);
 
                         let tx = stream_tx.clone();
                         let c = client.clone();
@@ -106,11 +123,11 @@ pub async fn run() {
                     }
                     (KeyCode::Backspace, _) => {
                         input_buf.pop();
-                        renderer::render_layout(&mut stdout, &messages, &input_buf, false);
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, false, &model);
                     }
                     (KeyCode::Char(c), _) => {
                         input_buf.push(c);
-                        renderer::render_layout(&mut stdout, &messages, &input_buf, false);
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, false, &model);
                     }
                     _ => {}
                 }
@@ -122,7 +139,7 @@ pub async fn run() {
                         if let Some(last) = messages.last_mut() {
                             last.content.push_str(&token);
                         }
-                        renderer::render_layout(&mut stdout, &messages, &input_buf, true);
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, true, &model);
                     }
                     Some(ollama::StreamEvent::Done) => {
                         if let Some(last) = messages.last() {
@@ -132,14 +149,14 @@ pub async fn run() {
                             });
                         }
                         state = AppState::Idle;
-                        renderer::render_layout(&mut stdout, &messages, &input_buf, false);
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, false, &model);
                     }
                     Some(ollama::StreamEvent::Error(e)) => {
                         if let Some(last) = messages.last_mut() {
                             last.content = format!("error: {e}");
                         }
                         state = AppState::Idle;
-                        renderer::render_layout(&mut stdout, &messages, &input_buf, false);
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, false, &model);
                     }
                     None => {}
                 }
