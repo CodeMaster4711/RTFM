@@ -353,16 +353,40 @@ pub async fn run(index: Option<Index>) {
                                 session.push_assistant(response.clone());
                                 plan_state = None;
                                 renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None, mode, Some(&session), None);
-                                execute_tool_calls(&response, &mut messages, &mut session, &mut stdout, &model, mode, &root);
+                                let had_tools = execute_tool_calls(&response, &mut messages, &mut session, &mut stdout, &model, mode, &root);
                                 maybe_dispatch_summary(&session, &backend, &stream_tx);
+                                if had_tools {
+                                    messages.push(Message { role: Role::Assistant, content: String::new() });
+                                    state = AppState::Streaming;
+                                    spinner_frame = Some(0);
+                                    renderer::render_layout(&mut stdout, &messages, &input_buf, spinner_frame, &model, None, mode, None, None);
+                                    let tx = stream_tx.clone();
+                                    let spinner_tx = stream_tx.clone();
+                                    let turns = session.turns_for_request();
+                                    let b = Arc::clone(&backend);
+                                    stream_handle = Some(dispatch(turns, b, tx, spinner_tx));
+                                }
                             }
                             _ => {
                                 session.push_assistant(response.clone());
                                 renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None, mode, Some(&session), None);
-                                if mode != AgentMode::Plan {
-                                    execute_tool_calls(&response, &mut messages, &mut session, &mut stdout, &model, mode, &root);
-                                }
+                                let had_tools = if mode != AgentMode::Plan {
+                                    execute_tool_calls(&response, &mut messages, &mut session, &mut stdout, &model, mode, &root)
+                                } else {
+                                    false
+                                };
                                 maybe_dispatch_summary(&session, &backend, &stream_tx);
+                                if had_tools {
+                                    messages.push(Message { role: Role::Assistant, content: String::new() });
+                                    state = AppState::Streaming;
+                                    spinner_frame = Some(0);
+                                    renderer::render_layout(&mut stdout, &messages, &input_buf, spinner_frame, &model, None, mode, None, None);
+                                    let tx = stream_tx.clone();
+                                    let spinner_tx = stream_tx.clone();
+                                    let turns = session.turns_for_request();
+                                    let b = Arc::clone(&backend);
+                                    stream_handle = Some(dispatch(turns, b, tx, spinner_tx));
+                                }
                             }
                         }
                     }
@@ -404,8 +428,10 @@ fn execute_tool_calls(
     model: &str,
     mode: AgentMode,
     root: &std::path::Path,
-) {
+) -> bool {
     let tool_calls = parse_tool_calls(response);
+    let mut any_executed = false;
+
     for call in tool_calls {
         let approved = match mode {
             AgentMode::AcceptAll => true,
@@ -421,10 +447,13 @@ fn execute_tool_calls(
                 ExecuteResult::Err(msg) => format!("error: {msg}"),
             };
             messages.push(Message { role: Role::Assistant, content: feedback.clone() });
-            session.push_assistant(feedback);
+            session.push_user(feedback);
             renderer::render_layout(stdout, messages, "", None, model, None, mode, Some(session), None);
+            any_executed = true;
         }
     }
+
+    any_executed
 }
 
 fn maybe_dispatch_summary(
