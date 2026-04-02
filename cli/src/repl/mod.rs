@@ -6,6 +6,7 @@ use crate::backend::ollama::{spinner_task, OllamaBackend};
 use crate::backend::Backend;
 use crate::core::session::Session;
 use crate::core::types::StreamEvent;
+use crate::indexer::Index;
 use crossterm::{
     cursor,
     event::{Event, EventStream, KeyCode, KeyModifiers},
@@ -35,7 +36,31 @@ enum AppState {
     Streaming,
 }
 
-pub async fn run() {
+fn build_system_prompt(index: &Index) -> String {
+    let tree = index.file_tree();
+    let mut prompt = format!(
+        "You are RTFM, a coding assistant. The user is working in: {}\n\nProject files:\n",
+        index.root.display()
+    );
+    for path in &tree {
+        prompt.push_str("  ");
+        prompt.push_str(path);
+        prompt.push('\n');
+    }
+    prompt.push_str("\nSignatures by file:\n");
+    for entry in &index.files {
+        if entry.signatures.is_empty() {
+            continue;
+        }
+        let rel = entry.path.strip_prefix(&index.root).unwrap_or(&entry.path);
+        prompt.push_str(&format!("  {}:", rel.display()));
+        prompt.push_str(&entry.signatures.join(", "));
+        prompt.push('\n');
+    }
+    prompt
+}
+
+pub async fn run(index: Option<Index>) {
     let mut stdout = io::stdout();
 
     terminal::enable_raw_mode().unwrap();
@@ -54,7 +79,8 @@ pub async fn run() {
     let backend = Arc::new(OllamaBackend::new(client, model.clone()));
 
     let mut messages: Vec<Message> = Vec::new();
-    let mut session = Session::new(None);
+    let system_prompt = index.as_ref().map(build_system_prompt);
+    let mut session = Session::new(system_prompt);
     let mut input_buf = String::new();
     let mut state = AppState::Idle;
     let mut spinner_frame: Option<usize> = None;
