@@ -25,6 +25,27 @@ impl AgentMode {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlanState {
+    Drafting,
+    AwaitingApproval(String),
+    Executing,
+}
+
+impl PlanState {
+    pub fn mode_label(&self) -> &'static str {
+        match self {
+            Self::Drafting => "~ plan [drafting]",
+            Self::AwaitingApproval(_) => "~ plan [review]",
+            Self::Executing => "~ plan [executing]",
+        }
+    }
+}
+
+pub fn plan_system_suffix() -> &'static str {
+    "Output a numbered plan only. Do not emit any <tool> tags. Wait for approval before acting."
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "tool", content = "args", rename_all = "snake_case")]
 pub enum ToolCall {

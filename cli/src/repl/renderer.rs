@@ -1,4 +1,4 @@
-use crate::core::agent_mode::AgentMode;
+use crate::core::agent_mode::{AgentMode, PlanState};
 use crate::core::session::Session;
 use crate::repl::header::{LOGO_HEIGHT, LOGO_LINES, TAGLINE, VERSION};
 use crate::repl::markdown::{self, Segment, StyledLine};
@@ -56,6 +56,7 @@ pub fn render_layout(
     menu_selected: Option<usize>,
     mode: AgentMode,
     session: Option<&Session>,
+    plan_state: Option<&PlanState>,
 ) {
     let filtered = filtered_commands(input);
     let menu_open = !filtered.is_empty() && input.starts_with('/');
@@ -63,7 +64,11 @@ pub fn render_layout(
 
     render_header(stdout, &l, model);
     render_messages(stdout, &l, messages, spinner_frame);
-    render_footer(stdout, &l, input, spinner_frame, menu_open, &filtered, menu_selected, mode, session);
+    render_footer(stdout, &l, input, spinner_frame, menu_open, &filtered, menu_selected, mode, session, plan_state);
+
+    if let Some(PlanState::AwaitingApproval(text)) = plan_state {
+        render_plan_approval(stdout, text);
+    }
 
     stdout.flush().unwrap();
 }
@@ -174,6 +179,7 @@ fn render_footer(
     menu_selected: Option<usize>,
     mode: AgentMode,
     session: Option<&Session>,
+    plan_state: Option<&PlanState>,
 ) {
     let cols = l.cols as usize;
     let divider_row = l.chat_end;
@@ -209,7 +215,10 @@ fn render_footer(
     }
 
     clear_line(stdout, mode_row);
-    let mode_label = format!("  {} [shift+tab]", mode.label());
+    let label_text = plan_state
+        .map(|ps| ps.mode_label())
+        .unwrap_or_else(|| mode.label());
+    let mode_label = format!("  {label_text} [shift+tab]");
     execute!(stdout, cursor::MoveTo(0, mode_row)).unwrap();
     match mode {
         AgentMode::Normal => {
@@ -326,6 +335,54 @@ pub fn render_consent(stdout: &mut io::Stdout, description: &str, diff_lines: &[
         stdout,
         cursor::MoveTo(2, prompt_row),
         Print(style::style("apply? [y/N] ").dark_grey()),
+    )
+    .unwrap();
+
+    stdout.flush().unwrap();
+}
+
+pub fn render_plan_approval(stdout: &mut io::Stdout, plan_text: &str) {
+    let (cols, rows) = terminal::size().unwrap_or((80, 24));
+    let plan_lines: Vec<&str> = plan_text.lines().collect();
+    let visible = plan_lines.len().min(20) as u16;
+    let box_height = visible + 4;
+    let top = rows.saturating_sub(box_height + 2);
+    let width = cols.saturating_sub(4);
+    let divider: String = std::iter::repeat(DIVIDER_CHAR).take(width as usize).collect();
+
+    clear_line(stdout, top);
+    execute!(
+        stdout,
+        cursor::MoveTo(2, top),
+        Print(style::style(&divider).dark_grey()),
+    )
+    .unwrap();
+
+    clear_line(stdout, top + 1);
+    execute!(
+        stdout,
+        cursor::MoveTo(2, top + 1),
+        Print(style::style("plan review").bold()),
+    )
+    .unwrap();
+
+    for (i, line) in plan_lines.iter().take(20).enumerate() {
+        let row = top + 2 + i as u16;
+        clear_line(stdout, row);
+        execute!(
+            stdout,
+            cursor::MoveTo(2, row),
+            Print(style::style(*line).dark_grey()),
+        )
+        .unwrap();
+    }
+
+    let prompt_row = top + 2 + visible;
+    clear_line(stdout, prompt_row);
+    execute!(
+        stdout,
+        cursor::MoveTo(2, prompt_row),
+        Print(style::style("apply? [y]es  [e]dit  [n]o ").with(Color::Blue)),
     )
     .unwrap();
 
