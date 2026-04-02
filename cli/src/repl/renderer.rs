@@ -408,12 +408,24 @@ pub fn render_plan_approval(stdout: &mut io::Stdout, plan_text: &str) {
     for (i, line) in plan_lines.iter().take(20).enumerate() {
         let row = top + 2 + i as u16;
         clear_line(stdout, row);
-        execute!(
-            stdout,
-            cursor::MoveTo(2, row),
-            Print(style::style(*line).dark_grey()),
-        )
-        .unwrap();
+        execute!(stdout, cursor::MoveTo(2, row)).unwrap();
+        let truncated = if line.len() > width as usize {
+            &line[..width as usize]
+        } else {
+            line
+        };
+        if let Some(rest) = truncated.strip_prefix(|c: char| c.is_ascii_digit())
+            .and_then(|s| s.strip_prefix('.'))
+        {
+            let num = &truncated[..truncated.len() - rest.len()];
+            execute!(
+                stdout,
+                Print(style::style(num).with(Color::Blue).bold()),
+                Print(style::style(rest).reset()),
+            ).unwrap();
+        } else {
+            execute!(stdout, Print(style::style(truncated).reset())).unwrap();
+        }
     }
 
     let prompt_row = top + 2 + visible;
@@ -421,7 +433,7 @@ pub fn render_plan_approval(stdout: &mut io::Stdout, plan_text: &str) {
     execute!(
         stdout,
         cursor::MoveTo(2, prompt_row),
-        Print(style::style("apply? [y]es  [e]dit  [n]o ").with(Color::Blue)),
+        Print(style::style("[y] execute  [a] auto-approve  [e] edit  [n] discard").with(Color::Blue)),
     )
     .unwrap();
 

@@ -64,7 +64,8 @@ impl Index {
             "tools: create_file(path,content) write_file(path,content) \
             edit_file(path,search,replace) apply_diff(path,diff) read_file(path) run_shell(command)\n\
             Wrap each call: <tool>{\"tool\":\"name\",\"args\":{...}}</tool>\n\
-            Output: JSON-Only. No Prose.",
+            IMPORTANT: Always call read_file before edit_file or apply_diff. \
+            The search string in edit_file must be an exact verbatim substring of the file.",
         );
         prompt
     }

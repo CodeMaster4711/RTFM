@@ -156,8 +156,11 @@ pub async fn run(index: Option<Index>) {
                             renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None, mode, Some(&session), None);
                             continue;
                         }
-                        KeyCode::Char('y') | KeyCode::Char('Y') => {
-                            let plan_text = plan_text.clone();
+                        KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Char('a') | KeyCode::Char('A') => {
+                            let auto = matches!(key.code, KeyCode::Char('a') | KeyCode::Char('A'));
+                            if auto {
+                                mode = AgentMode::AcceptAll;
+                            }
                             plan_state = Some(PlanState::Executing);
 
                             session.push_user("Plan approved. Execute all steps.".to_owned());
@@ -175,7 +178,6 @@ pub async fn run(index: Option<Index>) {
                             let spinner_tx = stream_tx.clone();
                             let turns = session.turns_for_request();
                             let b = Arc::clone(&backend);
-                            let _ = plan_text;
                             stream_handle = Some(dispatch(turns, b, tx, spinner_tx));
                             continue;
                         }
