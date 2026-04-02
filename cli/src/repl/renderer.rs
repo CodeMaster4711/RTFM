@@ -12,7 +12,7 @@ const USER_PREFIX: &str = "you  ";
 const ASSISTANT_PREFIX: &str = "rtfm ";
 const DIVIDER_CHAR: char = '─';
 
-pub fn render_layout(stdout: &mut io::Stdout, messages: &[Message], input: &str) {
+pub fn render_layout(stdout: &mut io::Stdout, messages: &[Message], input: &str, streaming: bool) {
     let (cols, rows) = terminal::size().unwrap_or((80, 24));
 
     execute!(stdout, terminal::Clear(ClearType::All)).unwrap();
@@ -41,7 +41,11 @@ pub fn render_layout(stdout: &mut io::Stdout, messages: &[Message], input: &str)
 
     execute!(stdout, cursor::MoveTo(0, input_row), Print(&divider)).unwrap();
 
-    let prompt_line = format!("  {}{}", PROMPT, input);
+    let prompt_line = if streaming {
+        format!("  {} thinking...", PROMPT)
+    } else {
+        format!("  {}{}", PROMPT, input)
+    };
     execute!(stdout, cursor::MoveTo(0, footer_row), Print(&prompt_line)).unwrap();
 
     stdout.flush().unwrap();
