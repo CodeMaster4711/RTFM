@@ -1,6 +1,8 @@
 use crate::core::types::{Role, TokenUsage, Turn};
 
 const MAX_TURNS: usize = 40;
+const SUMMARY_THRESHOLD: usize = 20;
+const RECENT_WINDOW: usize = 5;
 
 pub struct Session {
     turns: Vec<Turn>,
@@ -48,6 +50,21 @@ impl Session {
                 full
             }
         }
+    }
+
+    pub fn needs_summary(&self) -> bool {
+        self.turns.len() > SUMMARY_THRESHOLD * 2
+    }
+
+    pub fn turns_for_summary(&self) -> Vec<Turn> {
+        let keep_from = self.turns.len().saturating_sub(RECENT_WINDOW);
+        self.turns[..keep_from].to_vec()
+    }
+
+    pub fn apply_summary(&mut self, text: String) {
+        let keep_from = self.turns.len().saturating_sub(RECENT_WINDOW);
+        let summary_turn = Turn::assistant(format!("[summary] {text}"));
+        self.turns.splice(..keep_from, [summary_turn]);
     }
 
     pub fn prompt_token_estimate(&self) -> u64 {

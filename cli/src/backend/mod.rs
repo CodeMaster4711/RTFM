@@ -10,5 +10,10 @@ pub trait Backend: Send + Sync {
         tx: mpsc::Sender<StreamEvent>,
     ) -> impl std::future::Future<Output = ()> + Send;
 
+    fn complete(
+        &self,
+        turns: Vec<Turn>,
+    ) -> impl std::future::Future<Output = Result<String, String>> + Send;
+
     fn list_models(&self) -> impl std::future::Future<Output = Result<Vec<String>, String>> + Send;
 }

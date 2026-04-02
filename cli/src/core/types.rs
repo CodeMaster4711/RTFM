@@ -46,4 +46,5 @@ pub enum StreamEvent {
     SpinnerTick(usize),
     Done(TokenUsage),
     Error(String),
+    SummaryDone(String),
 }

@@ -354,6 +354,7 @@ pub async fn run(index: Option<Index>) {
                                 plan_state = None;
                                 renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None, mode, Some(&session), None);
                                 execute_tool_calls(&response, &mut messages, &mut session, &mut stdout, &model, mode, &root);
+                                maybe_dispatch_summary(&session, &backend, &stream_tx);
                             }
                             _ => {
                                 session.push_assistant(response.clone());
@@ -361,8 +362,13 @@ pub async fn run(index: Option<Index>) {
                                 if mode != AgentMode::Plan {
                                     execute_tool_calls(&response, &mut messages, &mut session, &mut stdout, &model, mode, &root);
                                 }
+                                maybe_dispatch_summary(&session, &backend, &stream_tx);
                             }
                         }
+                    }
+                    Some(StreamEvent::SummaryDone(text)) => {
+                        session.apply_summary(text);
+                        renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None, mode, Some(&session), plan_state.as_ref());
                     }
                     Some(StreamEvent::Error(e)) => {
                         if let Some(handle) = stream_handle.take() {
@@ -419,6 +425,32 @@ fn execute_tool_calls(
             renderer::render_layout(stdout, messages, "", None, model, None, mode, Some(session), None);
         }
     }
+}
+
+fn maybe_dispatch_summary(
+    session: &Session,
+    backend: &Arc<OllamaBackend>,
+    tx: &mpsc::Sender<StreamEvent>,
+) {
+    if !session.needs_summary() {
+        return;
+    }
+    let turns = session.turns_for_summary();
+    if turns.is_empty() {
+        return;
+    }
+    let mut summary_turns = turns;
+    summary_turns.push(crate::core::types::Turn::user(
+        "Summarize this conversation in under 100 words.".to_owned(),
+    ));
+    let b = Arc::clone(backend);
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        match b.complete(summary_turns).await {
+            Ok(text) => { let _ = tx.send(StreamEvent::SummaryDone(text)).await; }
+            Err(_) => {}
+        }
+    });
 }
 
 fn is_shift_tab(key: &KeyEvent) -> bool {

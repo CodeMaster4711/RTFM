@@ -38,6 +38,11 @@ struct ChunkMessage {
 }
 
 #[derive(Deserialize)]
+struct ChatResponse {
+    message: ChunkMessage,
+}
+
+#[derive(Deserialize)]
 struct ModelsResponse {
     models: Vec<ModelEntry>,
 }
@@ -134,6 +139,30 @@ impl Backend for OllamaBackend {
         }
 
         let _ = tx.send(StreamEvent::Done(TokenUsage::default())).await;
+    }
+
+    async fn complete(&self, turns: Vec<Turn>) -> Result<String, String> {
+        let messages = turns
+            .into_iter()
+            .map(|t| OllamaMessage { role: role_str(t.role), content: t.content })
+            .collect();
+
+        let body = ChatRequest { model: &self.model, messages, stream: false, stop: None };
+
+        let res = self
+            .client
+            .post(format!("{BASE_URL}/api/chat"))
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+
+        if !res.status().is_success() {
+            return Err(format!("ollama returned {}", res.status()));
+        }
+
+        let parsed: ChatResponse = res.json().await.map_err(|e| e.to_string())?;
+        Ok(parsed.message.content)
     }
 
     async fn list_models(&self) -> Result<Vec<String>, String> {
