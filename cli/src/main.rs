@@ -1,3 +1,6 @@
-fn main() {
-    println!("Hello, world!");
+mod repl;
+
+#[tokio::main]
+async fn main() {
+    repl::run().await;
 }
