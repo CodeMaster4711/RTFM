@@ -5,11 +5,12 @@ mod renderer;
 
 use crate::backend::ollama::{spinner_task, OllamaBackend};
 use crate::backend::Backend;
-use crate::core::agent_mode::{AgentMode, parse_tool_calls};
+use crate::core::agent_mode::{AgentMode, ToolCall, parse_tool_calls};
 use crate::core::executor::{ExecuteResult, execute};
 use crate::core::session::Session;
 use crate::core::types::StreamEvent;
 use crate::indexer::Index;
+use crate::repl::renderer::{DiffLine, diff_for_create, diff_for_edit, render_consent, render_full};
 use crossterm::{
     cursor,
     event::{Event, EventStream, KeyCode, KeyEvent, KeyModifiers},
@@ -19,7 +20,7 @@ use crossterm::{
 use futures_util::StreamExt;
 use reqwest::Client;
 use std::env;
-use std::io::{self, Write};
+use std::io;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -73,13 +74,31 @@ fn build_system_prompt(index: &Index) -> String {
     prompt
 }
 
-fn consent_prompt(description: &str) -> bool {
-    print!("  {description} [y/N] ");
-    io::stdout().flush().unwrap_or(());
-    let mut buf = String::new();
-    match io::stdin().read_line(&mut buf) {
-        Ok(_) => matches!(buf.trim().to_lowercase().as_str(), "y" | "yes"),
-        Err(_) => false,
+fn diff_lines_for_call(call: &ToolCall) -> Vec<DiffLine> {
+    match call {
+        ToolCall::CreateFile { content, .. } => diff_for_create(content),
+        ToolCall::WriteFile { content, .. } => diff_for_create(content),
+        ToolCall::EditFile { search, replace, .. } => diff_for_edit(search, replace),
+        _ => vec![],
+    }
+}
+
+fn consent_in_screen(stdout: &mut io::Stdout, call: &ToolCall) -> bool {
+    let desc = call.description();
+    let diff = diff_lines_for_call(call);
+    render_consent(stdout, &desc, &diff);
+
+    loop {
+        match crossterm::event::read() {
+            Ok(Event::Key(k)) => match k.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => return true,
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc | KeyCode::Enter => {
+                    return false
+                }
+                _ => {}
+            },
+            _ => return false,
+        }
     }
 }
 
@@ -116,6 +135,7 @@ pub async fn run(index: Option<Index>) {
     let mut term_events = EventStream::new();
     let mut spinner_handle: Option<JoinHandle<()>> = None;
 
+    render_full(&mut stdout);
     renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None, mode);
 
     loop {
@@ -276,18 +296,13 @@ pub async fn run(index: Option<Index>) {
                         if mode != AgentMode::Plan {
                             let tool_calls = parse_tool_calls(&response);
                             for call in tool_calls {
-                                let desc = call.description();
                                 let approved = match mode {
                                     AgentMode::AcceptAll => true,
-                                    _ => {
-                                        terminal::disable_raw_mode().unwrap();
-                                        execute!(stdout, cursor::Show).unwrap();
-                                        let ok = consent_prompt(&desc);
-                                        execute!(stdout, cursor::Hide).unwrap();
-                                        terminal::enable_raw_mode().unwrap();
-                                        ok
-                                    }
+                                    _ => consent_in_screen(&mut stdout, &call),
                                 };
+
+                                render_full(&mut stdout);
+                                renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None, mode);
 
                                 if approved {
                                     let result = execute(&call, &root);

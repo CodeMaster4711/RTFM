@@ -19,8 +19,8 @@ impl AgentMode {
     pub fn label(self) -> &'static str {
         match self {
             Self::Normal => "normal",
-            Self::Plan => "plan",
-            Self::AcceptAll => "accept-all",
+            Self::Plan => "~ plan",
+            Self::AcceptAll => ">> accept-all",
         }
     }
 }

@@ -1,11 +1,11 @@
 use crate::core::agent_mode::AgentMode;
 use crate::repl::header::{LOGO_HEIGHT, LOGO_LINES, TAGLINE, VERSION};
-use crate::repl::markdown::{self, StyledLine};
+use crate::repl::markdown::{self, Segment, StyledLine};
 use crate::repl::{Message, Role};
 use crossterm::{
     cursor,
     execute,
-    style::{self, ContentStyle, Print, PrintStyledContent, StyledContent, Stylize},
+    style::{self, Color, ContentStyle, Print, PrintStyledContent, StyledContent, Stylize},
     terminal::{self, ClearType},
 };
 use std::io::{self, Write};
@@ -59,8 +59,6 @@ pub fn render_layout(
     let menu_open = !filtered.is_empty() && input.starts_with('/');
     let l = Layout::compute(menu_open);
 
-    execute!(stdout, terminal::Clear(ClearType::All)).unwrap();
-
     render_header(stdout, &l, model);
     render_messages(stdout, &l, messages, spinner_frame);
     render_footer(stdout, &l, input, spinner_frame, menu_open, &filtered, menu_selected, mode);
@@ -68,13 +66,28 @@ pub fn render_layout(
     stdout.flush().unwrap();
 }
 
+pub fn render_full(stdout: &mut io::Stdout) {
+    execute!(stdout, terminal::Clear(ClearType::All)).unwrap();
+}
+
+fn clear_line(stdout: &mut io::Stdout, row: u16) {
+    execute!(
+        stdout,
+        cursor::MoveTo(0, row),
+        terminal::Clear(ClearType::CurrentLine),
+    )
+    .unwrap();
+}
+
 fn render_header(stdout: &mut io::Stdout, l: &Layout, model: &str) {
     let cols = l.cols as usize;
 
     for (i, line) in LOGO_LINES.iter().enumerate() {
+        clear_line(stdout, i as u16);
         execute!(stdout, cursor::MoveTo(2, i as u16), Print(line)).unwrap();
     }
 
+    clear_line(stdout, LOGO_HEIGHT);
     execute!(stdout, cursor::MoveTo(2, LOGO_HEIGHT), Print(TAGLINE)).unwrap();
 
     let version_str = format!("v{}  {}", VERSION, model);
@@ -87,6 +100,7 @@ fn render_header(stdout: &mut io::Stdout, l: &Layout, model: &str) {
     .unwrap();
 
     let divider: String = std::iter::repeat(DIVIDER_CHAR).take(cols).collect();
+    clear_line(stdout, LOGO_HEIGHT + 1);
     execute!(
         stdout,
         cursor::MoveTo(0, LOGO_HEIGHT + 1),
@@ -105,23 +119,24 @@ fn render_messages(
     let chat_height = l.chat_height();
     let lines = build_display_lines(messages, cols, chat_height, spinner_frame);
 
-    for (i, line) in lines.iter().enumerate() {
+    for i in 0..chat_height {
         let row = l.chat_start + i as u16;
-        execute!(stdout, cursor::MoveTo(0, row)).unwrap();
-        render_styled_line(stdout, line);
+        clear_line(stdout, row);
+        if let Some(line) = lines.get(i) {
+            execute!(stdout, cursor::MoveTo(0, row)).unwrap();
+            render_display_line(stdout, line);
+        }
     }
 }
 
-fn render_styled_line(stdout: &mut io::Stdout, line: &DisplayLine) {
+fn render_display_line(stdout: &mut io::Stdout, line: &DisplayLine) {
     match line {
         DisplayLine::User(text) => {
             execute!(stdout, Print(style::style(text).bold())).unwrap();
         }
         DisplayLine::Styled(styled) => {
             let indent = " ".repeat(styled.indent + 2);
-            if !indent.is_empty() {
-                execute!(stdout, Print(&indent)).unwrap();
-            }
+            execute!(stdout, Print(&indent)).unwrap();
             for seg in &styled.segments {
                 let sc: StyledContent<String> =
                     StyledContent::new(seg.style.clone(), seg.text.clone());
@@ -130,6 +145,18 @@ fn render_styled_line(stdout: &mut io::Stdout, line: &DisplayLine) {
         }
         DisplayLine::Spinner(text) => {
             execute!(stdout, Print(style::style(text).dark_grey())).unwrap();
+        }
+        DisplayLine::DiffAdd(text) => {
+            let mut cs = ContentStyle::new();
+            cs.foreground_color = Some(Color::Green);
+            let sc = StyledContent::new(cs, text.clone());
+            execute!(stdout, PrintStyledContent(sc)).unwrap();
+        }
+        DisplayLine::DiffRemove(text) => {
+            let mut cs = ContentStyle::new();
+            cs.foreground_color = Some(Color::Red);
+            let sc = StyledContent::new(cs, text.clone());
+            execute!(stdout, PrintStyledContent(sc)).unwrap();
         }
         DisplayLine::Empty => {}
     }
@@ -151,6 +178,7 @@ fn render_footer(
     let mode_row = divider_row + 2;
 
     let divider: String = std::iter::repeat(DIVIDER_CHAR).take(cols).collect();
+    clear_line(stdout, divider_row);
     execute!(
         stdout,
         cursor::MoveTo(0, divider_row),
@@ -158,6 +186,7 @@ fn render_footer(
     )
     .unwrap();
 
+    clear_line(stdout, input_row);
     if spinner_frame.is_some() {
         execute!(
             stdout,
@@ -176,17 +205,25 @@ fn render_footer(
         .unwrap();
     }
 
+    clear_line(stdout, mode_row);
     let mode_label = format!("  {} [shift+tab]", mode.label());
-    execute!(
-        stdout,
-        cursor::MoveTo(0, mode_row),
-        Print(style::style(&mode_label).dark_grey()),
-    )
-    .unwrap();
+    execute!(stdout, cursor::MoveTo(0, mode_row)).unwrap();
+    match mode {
+        AgentMode::Normal => {
+            execute!(stdout, Print(style::style(&mode_label).dark_grey())).unwrap();
+        }
+        AgentMode::Plan => {
+            execute!(stdout, Print(style::style(&mode_label).with(Color::Blue))).unwrap();
+        }
+        AgentMode::AcceptAll => {
+            execute!(stdout, Print(style::style(&mode_label).with(Color::Red))).unwrap();
+        }
+    }
 
     if menu_open && !filtered.is_empty() {
         let menu_start = mode_row + 1;
         let sep: String = std::iter::repeat(DIVIDER_CHAR).take(cols).collect();
+        clear_line(stdout, menu_start);
         execute!(
             stdout,
             cursor::MoveTo(0, menu_start),
@@ -198,6 +235,7 @@ fn render_footer(
             let row = menu_start + 1 + i as u16;
             let selected = menu_selected.map_or(false, |s| s == i);
             let line = format!("  {cmd:<12}  {desc}");
+            clear_line(stdout, row);
             execute!(stdout, cursor::MoveTo(0, row)).unwrap();
             if selected {
                 execute!(stdout, Print(style::style(&line).negative())).unwrap();
@@ -206,6 +244,88 @@ fn render_footer(
             }
         }
     }
+}
+
+pub fn render_consent(stdout: &mut io::Stdout, description: &str, diff_lines: &[DiffLine]) {
+    let (cols, rows) = terminal::size().unwrap_or((80, 24));
+    let diff_height = diff_lines.len().min(20) as u16;
+    let box_height = diff_height + 4;
+    let top = rows.saturating_sub(box_height + 2);
+    let width = cols.saturating_sub(4);
+
+    let divider: String = std::iter::repeat(DIVIDER_CHAR).take(width as usize).collect();
+
+    clear_line(stdout, top);
+    execute!(
+        stdout,
+        cursor::MoveTo(2, top),
+        Print(style::style(&divider).dark_grey()),
+    )
+    .unwrap();
+
+    clear_line(stdout, top + 1);
+    execute!(
+        stdout,
+        cursor::MoveTo(2, top + 1),
+        Print(style::style(description).bold()),
+    )
+    .unwrap();
+
+    for (i, dl) in diff_lines.iter().take(20).enumerate() {
+        let row = top + 2 + i as u16;
+        clear_line(stdout, row);
+        execute!(stdout, cursor::MoveTo(2, row)).unwrap();
+        match dl {
+            DiffLine::Add(t) => {
+                let mut cs = ContentStyle::new();
+                cs.foreground_color = Some(Color::Green);
+                execute!(stdout, PrintStyledContent(StyledContent::new(cs, format!("+  {t}")))).unwrap();
+            }
+            DiffLine::Remove(t) => {
+                let mut cs = ContentStyle::new();
+                cs.foreground_color = Some(Color::Red);
+                execute!(stdout, PrintStyledContent(StyledContent::new(cs, format!("-  {t}")))).unwrap();
+            }
+            DiffLine::Context(t) => {
+                execute!(stdout, Print(style::style(format!("   {t}")).dark_grey())).unwrap();
+            }
+        }
+    }
+
+    let prompt_row = top + 2 + diff_lines.len().min(20) as u16;
+    clear_line(stdout, prompt_row);
+    execute!(
+        stdout,
+        cursor::MoveTo(2, prompt_row),
+        Print(style::style("apply? [y/N] ").dark_grey()),
+    )
+    .unwrap();
+
+    stdout.flush().unwrap();
+}
+
+pub enum DiffLine {
+    Add(String),
+    Remove(String),
+    Context(String),
+}
+
+pub fn diff_for_create(content: &str) -> Vec<DiffLine> {
+    content
+        .lines()
+        .map(|l| DiffLine::Add(l.to_owned()))
+        .collect()
+}
+
+pub fn diff_for_edit(search: &str, replace: &str) -> Vec<DiffLine> {
+    let mut lines = Vec::new();
+    for l in search.lines() {
+        lines.push(DiffLine::Remove(l.to_owned()));
+    }
+    for l in replace.lines() {
+        lines.push(DiffLine::Add(l.to_owned()));
+    }
+    lines
 }
 
 pub fn filtered_commands(input: &str) -> Vec<(&'static str, &'static str)> {
@@ -223,6 +343,8 @@ enum DisplayLine {
     User(String),
     Styled(StyledLine),
     Spinner(String),
+    DiffAdd(String),
+    DiffRemove(String),
     Empty,
 }
 
@@ -249,10 +371,8 @@ fn build_display_lines(
         }
 
         if is_user {
-            let user_width = content_width;
             for word_line in msg.content.lines() {
-                let chunks = simple_wrap(word_line, user_width);
-                for chunk in chunks {
+                for chunk in simple_wrap(word_line, content_width) {
                     let pad = cols.saturating_sub(chunk.chars().count() + 4);
                     lines.push(DisplayLine::User(format!("{}{}", " ".repeat(pad), chunk)));
                 }
@@ -262,11 +382,10 @@ fn build_display_lines(
             let wrapped = markdown::wrap_styled(styled, content_width);
             let total = wrapped.len();
             for (i, mut sl) in wrapped.into_iter().enumerate() {
-                let is_last_line = is_last && i == total - 1;
-                if is_last_line {
+                if is_last && i == total - 1 {
                     if let Some(frame) = spinner_frame {
                         let spinner = SPINNER_FRAMES[frame % SPINNER_FRAMES.len()];
-                        sl.segments.push(crate::repl::markdown::Segment {
+                        sl.segments.push(Segment {
                             text: format!(" {spinner}"),
                             style: ContentStyle::default(),
                         });
