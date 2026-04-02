@@ -1,3 +1,6 @@
+mod backend;
+mod core;
+mod protocol;
 mod repl;
 
 #[tokio::main]

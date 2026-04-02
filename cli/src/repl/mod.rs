@@ -1,8 +1,11 @@
 mod header;
 mod input;
-mod ollama;
 mod renderer;
 
+use crate::backend::ollama::{spinner_task, OllamaBackend};
+use crate::backend::Backend;
+use crate::core::session::Session;
+use crate::core::types::StreamEvent;
 use crossterm::{
     cursor,
     event::{Event, EventStream, KeyCode, KeyModifiers},
@@ -12,6 +15,7 @@ use crossterm::{
 use futures_util::StreamExt;
 use reqwest::Client;
 use std::io;
+use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -47,15 +51,16 @@ pub async fn run() {
 
     let client = Client::new();
     let model = resolve_model(&client).await;
+    let backend = Arc::new(OllamaBackend::new(client, model.clone()));
 
     let mut messages: Vec<Message> = Vec::new();
-    let mut ollama_history: Vec<ollama::OllamaMessage> = Vec::new();
+    let mut session = Session::new(None);
     let mut input_buf = String::new();
     let mut state = AppState::Idle;
     let mut spinner_frame: Option<usize> = None;
     let mut menu_selected: Option<usize> = None;
 
-    let (stream_tx, mut stream_rx) = mpsc::channel::<ollama::StreamEvent>(256);
+    let (stream_tx, mut stream_rx) = mpsc::channel::<StreamEvent>(256);
     let mut term_events = EventStream::new();
     let mut spinner_handle: Option<JoinHandle<()>> = None;
 
@@ -131,7 +136,7 @@ pub async fn run() {
                             "/exit" | "/quit" => break,
                             "/clear" => {
                                 messages.clear();
-                                ollama_history.clear();
+                                session.clear();
                                 input_buf.clear();
                                 renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None);
                                 continue;
@@ -148,18 +153,9 @@ pub async fn run() {
                             _ => {}
                         }
 
-                        ollama_history.push(ollama::OllamaMessage {
-                            role: "user",
-                            content: trimmed.clone(),
-                        });
-                        messages.push(Message {
-                            role: Role::User,
-                            content: trimmed,
-                        });
-                        messages.push(Message {
-                            role: Role::Assistant,
-                            content: String::new(),
-                        });
+                        session.push_user(trimmed.clone());
+                        messages.push(Message { role: Role::User, content: trimmed });
+                        messages.push(Message { role: Role::Assistant, content: String::new() });
                         input_buf.clear();
                         state = AppState::Streaming;
                         spinner_frame = Some(0);
@@ -167,14 +163,12 @@ pub async fn run() {
                         renderer::render_layout(&mut stdout, &messages, &input_buf, spinner_frame, &model, None);
 
                         let tx = stream_tx.clone();
-                        let c = client.clone();
-                        let m = model.clone();
-                        let h = ollama_history.clone();
-                        tokio::spawn(ollama::stream_chat(c, m, h, tx));
+                        let turns = session.turns_for_request();
+                        let b = Arc::clone(&backend);
+                        tokio::spawn(async move { b.stream_completion(turns, tx).await });
 
                         let spinner_tx = stream_tx.clone();
-                        let handle = tokio::spawn(ollama::spinner_task(spinner_tx));
-                        spinner_handle = Some(handle);
+                        spinner_handle = Some(tokio::spawn(spinner_task(spinner_tx)));
                     }
 
                     (KeyCode::Backspace, _) => {
@@ -199,31 +193,28 @@ pub async fn run() {
 
             maybe_stream = stream_rx.recv(), if matches!(state, AppState::Streaming) => {
                 match maybe_stream {
-                    Some(ollama::StreamEvent::SpinnerTick(frame)) => {
+                    Some(StreamEvent::SpinnerTick(frame)) => {
                         spinner_frame = Some(frame);
                         renderer::render_layout(&mut stdout, &messages, &input_buf, spinner_frame, &model, None);
                     }
-                    Some(ollama::StreamEvent::Token(token)) => {
+                    Some(StreamEvent::Token(token)) => {
                         if let Some(last) = messages.last_mut() {
                             last.content.push_str(&token);
                         }
                         renderer::render_layout(&mut stdout, &messages, &input_buf, spinner_frame, &model, None);
                     }
-                    Some(ollama::StreamEvent::Done) => {
+                    Some(StreamEvent::Done) => {
                         if let Some(handle) = spinner_handle.take() {
                             handle.abort();
                         }
                         if let Some(last) = messages.last() {
-                            ollama_history.push(ollama::OllamaMessage {
-                                role: "assistant",
-                                content: last.content.clone(),
-                            });
+                            session.push_assistant(last.content.clone());
                         }
                         state = AppState::Idle;
                         spinner_frame = None;
                         renderer::render_layout(&mut stdout, &messages, &input_buf, None, &model, None);
                     }
-                    Some(ollama::StreamEvent::Error(e)) => {
+                    Some(StreamEvent::Error(e)) => {
                         if let Some(handle) = spinner_handle.take() {
                             handle.abort();
                         }
@@ -249,7 +240,8 @@ pub async fn run() {
 }
 
 async fn resolve_model(client: &Client) -> String {
-    match ollama::list_models(client).await {
+    let backend = OllamaBackend::new(client.clone(), String::new());
+    match backend.list_models().await {
         Ok(models) if !models.is_empty() => models.into_iter().next().unwrap(),
         _ => "llama3".to_owned(),
     }
