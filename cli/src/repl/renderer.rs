@@ -1,4 +1,5 @@
 use crate::core::agent_mode::AgentMode;
+use crate::core::session::Session;
 use crate::repl::header::{LOGO_HEIGHT, LOGO_LINES, TAGLINE, VERSION};
 use crate::repl::markdown::{self, Segment, StyledLine};
 use crate::repl::{Message, Role};
@@ -54,6 +55,7 @@ pub fn render_layout(
     model: &str,
     menu_selected: Option<usize>,
     mode: AgentMode,
+    session: Option<&Session>,
 ) {
     let filtered = filtered_commands(input);
     let menu_open = !filtered.is_empty() && input.starts_with('/');
@@ -61,7 +63,7 @@ pub fn render_layout(
 
     render_header(stdout, &l, model);
     render_messages(stdout, &l, messages, spinner_frame);
-    render_footer(stdout, &l, input, spinner_frame, menu_open, &filtered, menu_selected, mode);
+    render_footer(stdout, &l, input, spinner_frame, menu_open, &filtered, menu_selected, mode, session);
 
     stdout.flush().unwrap();
 }
@@ -171,6 +173,7 @@ fn render_footer(
     filtered: &[(&str, &str)],
     menu_selected: Option<usize>,
     mode: AgentMode,
+    session: Option<&Session>,
 ) {
     let cols = l.cols as usize;
     let divider_row = l.chat_end;
@@ -217,6 +220,27 @@ fn render_footer(
         }
         AgentMode::AcceptAll => {
             execute!(stdout, Print(style::style(&mode_label).with(Color::Red))).unwrap();
+        }
+    }
+
+    if let Some(sess) = session {
+        let last = &sess.last_usage;
+        let total = &sess.total_usage;
+        if last.total() > 0 || total.total() > 0 {
+            let token_str = format!(
+                "last {}t (+{}p /{}c)  total {}t",
+                last.total(),
+                last.prompt_tokens,
+                last.completion_tokens,
+                total.total(),
+            );
+            let right_col = cols.saturating_sub(token_str.chars().count() + 2);
+            execute!(
+                stdout,
+                cursor::MoveTo(right_col as u16, mode_row),
+                Print(style::style(&token_str).dark_grey()),
+            )
+            .unwrap();
         }
     }
 

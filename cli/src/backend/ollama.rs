@@ -1,5 +1,5 @@
 use crate::backend::Backend;
-use crate::core::types::{Role, StreamEvent, Turn};
+use crate::core::types::{Role, StreamEvent, TokenUsage, Turn};
 use futures_util::StreamExt;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,10 @@ struct OllamaMessage {
 struct ChatChunk {
     message: ChunkMessage,
     done: bool,
+    #[serde(default)]
+    prompt_eval_count: u64,
+    #[serde(default)]
+    eval_count: u64,
 }
 
 #[derive(Deserialize)]
@@ -114,7 +118,11 @@ impl Backend for OllamaBackend {
                             let _ = tx.send(StreamEvent::Token(parsed.message.content)).await;
                         }
                         if parsed.done {
-                            let _ = tx.send(StreamEvent::Done).await;
+                            let usage = TokenUsage {
+                                prompt_tokens: parsed.prompt_eval_count,
+                                completion_tokens: parsed.eval_count,
+                            };
+                            let _ = tx.send(StreamEvent::Done(usage)).await;
                             return;
                         }
                     }
@@ -123,7 +131,7 @@ impl Backend for OllamaBackend {
             }
         }
 
-        let _ = tx.send(StreamEvent::Done).await;
+        let _ = tx.send(StreamEvent::Done(TokenUsage::default())).await;
     }
 
     async fn list_models(&self) -> Result<Vec<String>, String> {

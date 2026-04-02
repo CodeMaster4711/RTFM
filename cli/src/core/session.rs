@@ -1,15 +1,28 @@
-use crate::core::types::{Role, Turn};
+use crate::core::types::{Role, TokenUsage, Turn};
 
 const MAX_TURNS: usize = 40;
 
 pub struct Session {
     turns: Vec<Turn>,
     system_prompt: Option<String>,
+    pub last_usage: TokenUsage,
+    pub total_usage: TokenUsage,
 }
 
 impl Session {
     pub fn new(system_prompt: Option<String>) -> Self {
-        Self { turns: Vec::new(), system_prompt }
+        Self {
+            turns: Vec::new(),
+            system_prompt,
+            last_usage: TokenUsage::default(),
+            total_usage: TokenUsage::default(),
+        }
+    }
+
+    pub fn record_usage(&mut self, usage: TokenUsage) {
+        self.last_usage = usage;
+        self.total_usage.prompt_tokens += usage.prompt_tokens;
+        self.total_usage.completion_tokens += usage.completion_tokens;
     }
 
     pub fn push_user(&mut self, content: String) {

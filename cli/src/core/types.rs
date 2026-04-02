@@ -28,10 +28,22 @@ impl Turn {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TokenUsage {
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+}
+
+impl TokenUsage {
+    pub fn total(&self) -> u64 {
+        self.prompt_tokens + self.completion_tokens
+    }
+}
+
 #[derive(Debug)]
 pub enum StreamEvent {
     Token(String),
     SpinnerTick(usize),
-    Done,
+    Done(TokenUsage),
     Error(String),
 }
